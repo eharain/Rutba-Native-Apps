@@ -1,6 +1,7 @@
 /**
- * Tests for phase 2's read side: the response cache and the debounced
- * reachability state. Same harness as test/unit.js: no framework, loopback
+ * Tests for phase 2's read side: the response cache, the debounced
+ * reachability state, the page's CORS answered by the bridge and the tokens
+ * a local answer may go to. Same harness as test/unit.js: no framework, loopback
  * only, `node --no-warnings test/cache.js` (node:sqlite warns on Node 22).
  *
  * A real bridge in front of a real upstream, which is then stopped, hung or
@@ -16,6 +17,7 @@ import path from 'node:path';
 import { createBridge } from '../index.js';
 import { cacheKey, createResponseCache, isAuthPath, normalizeTarget } from '../lib/cache.js';
 import { createReachability } from '../lib/reachability.js';
+import { createTokenLedger } from '../lib/tokens.js';
 
 let passed = 0;
 let failed = 0;
@@ -428,6 +430,160 @@ async function preflightSuite() {
     await bridge.close();
 }
 
+async function pageCorsSuite() {
+    console.log('- the bridge answers its own page\'s CORS -');
+
+    const page = 'http://127.0.0.1:4002';
+    const seen = [];
+    // An upstream with a CORS policy of its own that knows nothing of the
+    // till's page, as a production API would: it must never be asked.
+    const upstream = await startUpstream((req, res, body) => {
+        seen.push({ method: req.method, url: req.url, origin: req.headers.origin ?? null, auth: req.headers.authorization ?? null });
+        if (req.method === 'OPTIONS') {
+            res.writeHead(403);
+            return res.end();
+        }
+        res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': 'https://pos.rutba.io',
+            'Access-Control-Expose-Headers': 'X-Upstream-Only',
+            Vary: 'Accept-Encoding',
+        });
+        res.end(JSON.stringify({ url: req.url, body: body.toString() }));
+    });
+    const bridge = await startBridge(upstream.url, { cacheFile: cacheFile(), corsOrigins: `${page}/, http://localhost:4002` });
+    const fromPage = { ...TOKEN, Origin: page };
+
+    await test('its config names origins, whatever spelling it was given', async () => {
+        const status = await bridge.status();
+        assert.deepStrictEqual(status.bridge.corsOrigins, [page, 'http://localhost:4002']);
+        assert.throws(() => createBridge({ upstream: upstream.url, corsOrigins: 'not a url' }, {}), /corsOrigins/);
+        assert.throws(() => createBridge({ upstream: upstream.url, corsOrigins: 'file:///x' }, {}), /corsOrigins/);
+    });
+
+    await test('the page\'s preflight is answered by the bridge and never sent up', async () => {
+        seen.length = 0;
+        const res = await call(bridge.url, {
+            method: 'OPTIONS',
+            path: '/api/products',
+            headers: { Origin: page, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization, content-type, x-rutba-app' },
+        });
+        assert.strictEqual(res.status, 204);
+        assert.strictEqual(res.headers['access-control-allow-origin'], page);
+        assert.strictEqual(res.headers['access-control-allow-credentials'], 'true');
+        assert.strictEqual(res.headers['access-control-allow-headers'], 'authorization, content-type, x-rutba-app');
+        assert.match(res.headers['access-control-allow-methods'], /POST/);
+        assert.strictEqual(res.headers['access-control-max-age'], '7200');
+        assert.strictEqual(seen.length, 0);
+    });
+
+    await test('the page\'s requests go up without Origin, and come back with the page\'s CORS headers only', async () => {
+        seen.length = 0;
+        const read = await call(bridge.url, { path: '/api/products', headers: fromPage });
+        const write = await call(bridge.url, { method: 'POST', path: '/api/sales', headers: { ...fromPage, 'Content-Type': 'application/json' }, body: '{"total":1}' });
+        assert.deepStrictEqual(seen.map((s) => s.origin), [null, null]);
+        assert.deepStrictEqual(seen.map((s) => s.auth), ['Bearer till-one', 'Bearer till-one']);
+        assert.strictEqual(json(write).body, '{"total":1}');
+        for (const res of [read, write]) {
+            assert.strictEqual(res.headers['access-control-allow-origin'], page);
+            assert.strictEqual(res.headers['access-control-allow-credentials'], 'true');
+            assert.strictEqual(res.headers['access-control-expose-headers'], 'Age, X-Rutba-Bridge-Cache');
+            assert.strictEqual(res.headers.vary, 'Accept-Encoding, Origin');
+        }
+    });
+
+    await test('another origin is passed through as it was, and the upstream decides', async () => {
+        seen.length = 0;
+        const res = await call(bridge.url, { path: '/api/products', headers: { ...TOKEN, Origin: 'https://elsewhere.example' } });
+        assert.strictEqual(seen[0].origin, 'https://elsewhere.example');
+        assert.strictEqual(res.headers['access-control-allow-origin'], 'https://pos.rutba.io');
+        const pre = await call(bridge.url, { method: 'OPTIONS', path: '/api/products', headers: { Origin: 'https://elsewhere.example', 'Access-Control-Request-Method': 'GET' } });
+        assert.strictEqual(pre.status, 403);
+    });
+
+    await upstream.close();
+
+    await test('offline, the page\'s preflight and its kept read still carry the page\'s CORS headers', async () => {
+        const pre = await call(bridge.url, { method: 'OPTIONS', path: '/api/products', headers: { Origin: page, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization' } });
+        assert.strictEqual(pre.status, 204);
+        const res = await call(bridge.url, { path: '/api/products', headers: fromPage });
+        assert.strictEqual(res.status, 200);
+        assert.ok(res.headers['x-rutba-bridge-cache']);
+        assert.strictEqual(res.headers['access-control-allow-origin'], page);
+        assert.strictEqual(res.headers['access-control-expose-headers'], 'Age, X-Rutba-Bridge-Cache');
+    });
+
+    await bridge.close();
+}
+
+async function tokenSuite() {
+    console.log('- local answers go only to tokens the upstream accepted -');
+
+    await test('accepted on a 2xx, dropped on a 401, forgotten when long unseen', () => {
+        let clock = 1_000_000;
+        const ledger = createTokenLedger({ maxIdleMs: 10_000, now: () => clock });
+        assert.ok(ledger.allows(undefined), 'a public request is not asked about');
+        assert.ok(!ledger.allows('Bearer made-up'));
+        ledger.observe('Bearer a', 200);
+        ledger.observe('Bearer b', 204);
+        ledger.observe('Bearer c', 403);
+        ledger.observe('Bearer d', 500);
+        assert.ok(ledger.allows('Bearer a') && ledger.allows('Bearer b'));
+        assert.ok(!ledger.allows('Bearer c') && !ledger.allows('Bearer d'));
+        ledger.observe('Bearer a', 401);
+        assert.ok(!ledger.allows('Bearer a'));
+        clock += 10_001;
+        assert.ok(!ledger.allows('Bearer b'));
+        assert.strictEqual(ledger.stats().accepted, 1, 'b is still counted until pruned');
+        ledger.close();
+    });
+
+    await test('kept in the bridge\'s file, as a hash only, across restarts', () => {
+        const file = cacheFile();
+        const first = createTokenLedger({ file });
+        first.observe('Bearer kept-one', 200);
+        first.close();
+        const again = createTokenLedger({ file });
+        assert.ok(again.allows('Bearer kept-one'));
+        again.close();
+        assert.ok(!fs.readFileSync(file).includes('kept-one'), 'the token itself is not in the file');
+    });
+
+    let refuse = false;
+    const upstream = await startUpstream((req, res) => {
+        if (refuse && req.headers.authorization === 'Bearer signed-out') {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end('{"error":"session ended"}');
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ for: req.headers.authorization ?? null }));
+    });
+    const bridge = await startBridge(upstream.url, { cacheFile: cacheFile() });
+    await call(bridge.url, { path: '/api/desk', headers: { Authorization: 'Bearer signed-out' } });
+    await call(bridge.url, { path: '/api/desk', headers: { Authorization: 'Bearer still-in' } });
+    refuse = true;
+    await call(bridge.url, { path: '/api/me', headers: { Authorization: 'Bearer signed-out' } });
+    await upstream.close();
+
+    await test('a token the upstream refused since gets no kept answer, however much was kept for it', async () => {
+        await assert.rejects(() => call(bridge.url, { path: '/api/desk', headers: { Authorization: 'Bearer signed-out' } }));
+    });
+
+    await test('a token still accepted does', async () => {
+        const res = await call(bridge.url, { path: '/api/desk', headers: { Authorization: 'Bearer still-in' } });
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(json(res).for, 'Bearer still-in');
+    });
+
+    await test('the status counts tokens and names none', async () => {
+        const status = await bridge.status();
+        assert.strictEqual(status.tokens.accepted, 1);
+        assert.ok(!JSON.stringify(status).includes('still-in'));
+    });
+
+    await bridge.close();
+}
+
 async function notKeptSuite() {
     console.log('- what is never kept -');
 
@@ -522,6 +678,8 @@ async function reachabilitySuite() {
         await recoverySuite();
         await hungUpstreamSuite();
         await preflightSuite();
+        await pageCorsSuite();
+        await tokenSuite();
         await notKeptSuite();
         await passthroughSuite();
         await reachabilitySuite();

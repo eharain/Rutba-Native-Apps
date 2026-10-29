@@ -6,6 +6,8 @@
  * a config object and hand it straight to `createBridge`.
  */
 
+import { parseCorsOrigins } from './cors.js';
+
 export const DEFAULTS = Object.freeze({
     port: 4030,
     host: '127.0.0.1',
@@ -114,6 +116,7 @@ function toPort(value, label) {
  * @param {boolean|string} [options.log] log verbosity - see parseLogLevel
  * @param {(record: object) => void} [options.onLog]  log sink; defaults to console
  * @param {string} [options.cacheFile]   the response cache's SQLite file; none = no cache (phase 1)
+ * @param {string|string[]} [options.corsOrigins]  the page origins whose CORS the bridge answers itself (lib/cors.js)
  * @param {number} [options.upstreamTimeoutMs]  a read the upstream has not begun to answer by then failed (0 = never)
  * @param {number} [options.failAfter]   network failures in a row before the bridge is offline
  * @param {number} [options.offlineProbeMs]     how often an offline bridge checks whether the upstream is back
@@ -140,6 +143,7 @@ export function resolveConfig(options = {}, env = process.env) {
         probeTimeoutMs: Number(firstDefined(options.probeTimeoutMs, env.RUTBA_BRIDGE_PROBE_TIMEOUT_MS, DEFAULTS.probeTimeoutMs)),
         probeCacheMs: Number(firstDefined(options.probeCacheMs, env.RUTBA_BRIDGE_PROBE_CACHE_MS, DEFAULTS.probeCacheMs)),
         cacheFile: firstDefined(options.cacheFile, env.RUTBA_BRIDGE_CACHE_FILE) ?? DEFAULTS.cacheFile,
+        corsOrigins: Object.freeze(parseCorsOrigins(firstDefined(options.corsOrigins, env.RUTBA_BRIDGE_CORS_ORIGINS))),
         cacheMaxBodyBytes: Number(firstDefined(options.cacheMaxBodyBytes, DEFAULTS.cacheMaxBodyBytes)),
         cacheMaxTotalBytes: Number(firstDefined(options.cacheMaxTotalBytes, DEFAULTS.cacheMaxTotalBytes)),
         upstreamTimeoutMs: Number(firstDefined(options.upstreamTimeoutMs, env.RUTBA_BRIDGE_UPSTREAM_TIMEOUT_MS, DEFAULTS.upstreamTimeoutMs)),

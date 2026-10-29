@@ -14,8 +14,12 @@
  * - anything else, writes included, still fails the way an unreachable API
  *   fails. Writes are queued in phase 3 (the outbox), not here.
  *
+ * And, given the origins of the page it serves (lib/cors.js), the bridge
+ * answers that page's CORS itself and calls the upstream as a server would.
+ *
  * Online, with or without a cache, what the caller gets is what the upstream
- * sent. Three properties are worth stating because they are easy to lose:
+ * sent (CORS headers aside, for those origins). Three properties are worth
+ * stating because they are easy to lose:
  *
  * - **The body is never buffered on its way through.** `req` is piped
  *   straight into the upstream request and the upstream response is piped
@@ -77,9 +81,11 @@ function cachedResponseHeaders(rawHeaders, body, storedAt) {
  * @param {object} deps.logger
  * @param {object} deps.stats
  * @param {object} deps.reachability   lib/reachability.js
+ * @param {object} deps.cors           lib/cors.js
+ * @param {object} deps.tokens         lib/tokens.js: who a local answer may go to
  * @param {object|null} [deps.cache]   lib/cache.js, or none for a pass-through bridge
  */
-export function createProxy({ config, logger, stats, reachability, cache = null }) {
+export function createProxy({ config, logger, stats, reachability, cors, tokens, cache = null }) {
     const transport = config.upstream.protocol === 'https:' ? https : http;
     const agent = new transport.Agent({ keepAlive: true });
 
@@ -87,6 +93,7 @@ export function createProxy({ config, logger, stats, reachability, cache = null 
         const startedAt = process.hrtime.bigint();
         const target = config.upstream.basePath + req.url;
         const preflight = isPreflight(req.method, req.headers);
+        const pageOrigin = cors.enabled ? cors.owns(req) : null;
         const cacheable = cache && (req.method === 'GET' || preflight);
 
         let settled = false;
@@ -110,6 +117,9 @@ export function createProxy({ config, logger, stats, reachability, cache = null 
         /** Answer from the cache if it holds this request; false when it does not. */
         function serveCached(reason) {
             if (!cacheable || res.headersSent) return false;
+            // Only to a token the upstream has accepted, and not since refused
+            // (lib/tokens.js). A public request carries none and is not asked.
+            if (!tokens.allows(req.headers.authorization)) return false;
             let hit;
             try {
                 hit = cache.get({ method: req.method, target: req.url, headers: req.headers });
@@ -118,7 +128,9 @@ export function createProxy({ config, logger, stats, reachability, cache = null 
                 return false;
             }
             if (!hit) return false;
-            const { rawHeaders, ageS } = cachedResponseHeaders(hit.rawHeaders, hit.body, hit.storedAt);
+            const kept = cachedResponseHeaders(hit.rawHeaders, hit.body, hit.storedAt);
+            const { ageS } = kept;
+            const rawHeaders = pageOrigin ? cors.decorate(kept.rawHeaders, pageOrigin) : kept.rawHeaders;
             if (!preflight) stats.markServedFromCache(hit.storedAt);
             resBytes = hit.body.length;
             res.writeHead(hit.status, rawHeaders);
@@ -148,12 +160,21 @@ export function createProxy({ config, logger, stats, reachability, cache = null 
             res.destroy();
         }
 
+        // The page's own preflight: answered here, online or offline, and
+        // never sent up (lib/cors.js).
+        if (pageOrigin && preflight) {
+            cors.answerPreflight(req, res, pageOrigin);
+            finish({ status: 204, note: 'CORS answered by the bridge' });
+            return;
+        }
+
         // Offline already: a kept answer now, not after the upstream's
         // timeout. The bridge's own probe notices when the upstream is back.
         if (cacheable && !reachability.online && serveCached('offline')) return;
 
         try {
             reqHeaders = forwardableRequestHeaders(req.rawHeaders, config.upstream.hostHeader);
+            if (pageOrigin) cors.withoutOrigin(reqHeaders);
         } catch (err) {
             abort(err);
             return;
@@ -196,10 +217,16 @@ export function createProxy({ config, logger, stats, reachability, cache = null 
             clearTimeout(startTimer);
             stats.markContact();
             reachability.markAnswer();
+            try {
+                tokens.observe(req.headers.authorization, upstreamRes.statusCode);
+            } catch (err) {
+                logger.event('token record failed', err.message, 'warn');
+            }
 
+            // Kept as the upstream sent it; the page's CORS headers go on as it is written out.
             const resHeaders = forwardableResponseHeaders(upstreamRes.rawHeaders);
             try {
-                res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, resHeaders);
+                res.writeHead(upstreamRes.statusCode, upstreamRes.statusMessage, pageOrigin ? cors.decorate(resHeaders, pageOrigin) : resHeaders);
             } catch (err) {
                 finish({ status: upstreamRes.statusCode, error: err });
                 upstreamRes.destroy();

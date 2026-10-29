@@ -338,6 +338,8 @@ node packages/sync/bin/bridge.js --upstream http://localhost:4020 --port 4030
 --host <addr>      interface to bind          (env RUTBA_BRIDGE_HOST, default 127.0.0.1)
 --log <level>      off | summary | headers    (env RUTBA_BRIDGE_LOG, default summary)
 --status-path <p>  the bridge's own route     (default /bridge/status)
+--cors <origins>   the page origins whose CORS the bridge answers itself, comma-separated
+                                              (env RUTBA_BRIDGE_CORS_ORIGINS)
 --cache <file>     keep reads in this SQLite file and answer from it offline
                                               (env RUTBA_BRIDGE_CACHE_FILE; none = no cache)
 ```
@@ -370,12 +372,14 @@ The one route the bridge answers itself.
 
 ```json
 {
-  "bridge":   { "version": "0.1.0", "mode": "read-cache", "startedAt": "…", "uptimeMs": 4364, "listening": "http://127.0.0.1:4030" },
+  "bridge":   { "version": "0.1.0", "mode": "read-cache", "startedAt": "…", "uptimeMs": 4364, "listening": "http://127.0.0.1:4030",
+                "corsOrigins": ["http://127.0.0.1:4002"] },
   "upstream": { "url": "http://localhost:4020", "reachable": true, "statusCode": 404, "latencyMs": 23,
                 "error": null, "lastContactAt": "…", "lastErrorAt": null, "lastError": null },
   "reachability": { "state": "online", "since": "…", "changes": 0, "failuresInARow": 0 },
   "cache":    { "entries": 31, "bytes": 412803, "oldestAt": "…", "newestAt": "…",
                 "stored": 40, "hits": 0, "misses": 0, "lastServedAt": null, "lastServedStoredAt": null },
+  "tokens":   { "accepted": 1 },
   "requests": { "proxied": 12, "failed": 0, "servedFromCache": 0 }
 }
 ```
@@ -414,10 +418,11 @@ replicator's (layer 2), which is next.
 **What is kept.** A `GET` the upstream answered `200`, whole, up to
 `cacheMaxBodyBytes` (4 MB; media under `/uploads` included, which the till's
 pages load through the bridge), and the CORS preflight (`OPTIONS` with
-`Access-Control-Request-Method`) the upstream answered `200` or `204`. The
-till's page and the bridge are two origins, so every signed-in read is
-preceded by a preflight, whose answer the browser keeps for seconds only:
-without a kept one, the browser would never ask for the kept read. A
+`Access-Control-Request-Method`) the upstream answered `200` or `204`. A
+page on another origin precedes every signed-in read with a preflight, whose
+answer the browser may keep for seconds only: without a kept one, the
+browser would never ask for the kept read. (The shell's own page does not
+need this: [the bridge answers its CORS](#the-pages-cors) itself.) A
 preflight's answer carries no data; it only lets the page ask. Never anything under an `/auth/` path, a
 response that sets a cookie, or one marked `Cache-Control: no-store`. The
 oldest entries go once the file passes `cacheMaxTotalBytes` (256 MB).
@@ -454,6 +459,39 @@ any kind is the upstream answering and counts as none. While offline the
 bridge asks the upstream every `offlineProbeMs` (3 s) whether it is back, and
 the first answer makes it online again. The two states and their changes are
 in `/bridge/status` and `bridge.reachability`.
+
+**Who a kept answer goes to.** Only a request whose `Authorization` the
+upstream has accepted, and not refused since ([`lib/tokens.js`](lib/tokens.js),
+§10.3a's "only users whose sessions the origin saw pass through this
+bridge"). A token is accepted when the upstream answers a request carrying it
+with a 2xx, dropped when it answers one with a 401 (expired online, signed
+out), and forgotten after 30 days unseen, the refresh token's longest life.
+Its expiry is not checked offline, on purpose: a two-hour token cannot decide
+a multi-day outage (§10.3a(2)). Only a SHA-256 of the header is kept, in the
+cache's file, so a till restarted mid-outage still knows who was signed in. A
+request with no `Authorization` is a public one and is not asked about. The
+replica's local reads will go through the same check.
+
+## The page's CORS
+
+Given the origins of the page it serves (`corsOrigins`, `--cors`,
+`RUTBA_BRIDGE_CORS_ORIGINS`; the desktop shell gives its own page's origin),
+the bridge is that page's browser-facing server, and its CORS is the
+bridge's to answer ([`lib/cors.js`](lib/cors.js)). The page and the bridge
+are two origins, and no upstream can decide it: a production API's allowlist
+does not name a till's loopback origin, and the replica core the bridge will
+host has none.
+
+- The page's preflights are answered by the bridge, online or offline, with
+  the page's origin, credentials allowed, whatever headers it asks leave for
+  and a two-hour `Max-Age`. They never reach the upstream.
+- The page's requests go up **without** `Origin`, as a server's do. api/core
+  reads `Origin` for CORS only.
+- Their answers, live or kept, carry the page's CORS headers and none of the
+  upstream's, with `Age` and `X-Rutba-Bridge-Cache` exposed.
+
+Any other origin is passed through verbatim, as in phase 1, and the upstream
+decides. With no `corsOrigins` the bridge does none of this.
 
 ## What "transparent" means here, precisely
 
@@ -574,10 +612,11 @@ never take a request down with it.
 npm run test:bridge --workspace=@rutba/sync
 ```
 
-46 assertions, and `npm run test:cache` 29 more for the response cache and
-the offline state (`test/engine.js` and `test/apply.js` add the engine's;
-`npm test` runs them all), no framework, no fixtures, loopback only. The
-cache tests stop, hang and restart a real upstream behind a real bridge. The round-trip half runs a real bridge
+46 assertions, and `npm run test:cache` 39 more for the response cache, the
+offline state, the page's CORS and the accepted tokens (`test/engine.js` and
+`test/apply.js` add the engine's; `npm test` runs them all), no framework, no
+fixtures, loopback only. The cache tests stop, hang and restart a real
+upstream behind a real bridge. The round-trip half runs a real bridge
 in front of a real upstream and uses `node:http` rather than `axios` or `fetch`
 as the client, because both of those normalise headers and hide duplicates -
 exactly the things this phase has to prove it preserves.

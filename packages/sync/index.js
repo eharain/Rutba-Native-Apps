@@ -29,6 +29,8 @@ export { createBridge } from './lib/bridge.js';
 export { resolveConfig, parseUpstream, DEFAULTS } from './lib/config.js';
 export { createResponseCache, normalizeTarget, cacheKey } from './lib/cache.js';
 export { createReachability } from './lib/reachability.js';
+export { createCors, parseCorsOrigins } from './lib/cors.js';
+export { createTokenLedger } from './lib/tokens.js';
 export { VERSION } from './lib/version.js';
 
 export {

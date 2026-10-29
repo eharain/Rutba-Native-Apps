@@ -102,7 +102,7 @@ function iso(ms) {
     return ms ? new Date(ms).toISOString() : null;
 }
 
-export async function buildStatus({ config, stats, probe, listening, reachability, cache }) {
+export async function buildStatus({ config, stats, probe, listening, reachability, cache, tokens }) {
     const upstream = await probe();
     return {
         bridge: {
@@ -115,6 +115,8 @@ export async function buildStatus({ config, stats, probe, listening, reachabilit
             startedAt: iso(stats.startedAt),
             uptimeMs: Date.now() - stats.startedAt,
             listening,
+            // The page origins whose CORS the bridge answers itself (lib/cors.js).
+            corsOrigins: [...config.corsOrigins],
         },
         upstream: {
             url: config.upstream.href,
@@ -136,6 +138,8 @@ export async function buildStatus({ config, stats, probe, listening, reachabilit
                 lastServedStoredAt: iso(stats.lastCacheServeStoredAt),
             }
             : null,
+        // How many tokens a local answer may go to; never the tokens.
+        tokens: tokens.stats(),
         requests: {
             proxied: stats.proxied,
             failed: stats.failed,
@@ -144,7 +148,7 @@ export async function buildStatus({ config, stats, probe, listening, reachabilit
     };
 }
 
-export function createStatusHandler({ config, stats, probe, listeningUrl, reachability, cache }) {
+export function createStatusHandler({ config, stats, probe, listeningUrl, reachability, cache, tokens }) {
     return async function handleStatus(req, res) {
         // The POS chrome's connectivity indicator reads this from a different
         // origin. Allowing it is safe: the payload carries no credentials and
@@ -176,6 +180,7 @@ export function createStatusHandler({ config, stats, probe, listeningUrl, reacha
             listening: listeningUrl(),
             reachability,
             cache,
+            tokens,
         }));
 
         res.writeHead(200, {

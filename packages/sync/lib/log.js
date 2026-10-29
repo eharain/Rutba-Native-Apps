@@ -33,7 +33,7 @@ function formatRequest(record) {
     if (record.error) {
         return `[bridge] ${method} ${record.path} ✗ ${record.error} (${record.durationMs} ms)`;
     }
-    const from = record.cache ? `, from the cache, ${record.cache.ageS} s old` : '';
+    const from = record.cache ? `, from the cache, ${record.cache.ageS} s old` : record.note ? `, ${record.note}` : '';
     return `[bridge] ${method} ${record.path} → ${record.status} (${record.durationMs} ms, ${humanBytes(record.resBytes)}${from})`;
 }
 
@@ -75,7 +75,7 @@ export function createLogger(config) {
         withHeaders,
 
         /** One completed (or failed) proxied request. */
-        request({ method, target, status, durationMs, resBytes, error, reqHeaders, resHeaders, cache }) {
+        request({ method, target, status, durationMs, resBytes, error, reqHeaders, resHeaders, cache, note }) {
             if (!enabled) return;
             emit({
                 kind: 'request',
@@ -87,6 +87,7 @@ export function createLogger(config) {
                 resBytes: resBytes ?? 0,
                 error: error ? (error.code || error.message) : null,
                 cache: cache ?? null,
+                note: note ?? null,
                 reqHeaders: withHeaders && reqHeaders ? redactHeaders(reqHeaders) : undefined,
                 resHeaders: withHeaders && resHeaders ? redactHeaders(resHeaders) : undefined,
             });

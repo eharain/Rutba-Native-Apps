@@ -11,9 +11,11 @@ import http from 'node:http';
 
 import { createResponseCache } from './cache.js';
 import { resolveConfig } from './config.js';
+import { createCors } from './cors.js';
 import { createLogger } from './log.js';
 import { createProxy } from './proxy.js';
 import { createReachability } from './reachability.js';
+import { createTokenLedger } from './tokens.js';
 import { createStats, createUpstreamProbe, createStatusHandler, buildStatus } from './status.js';
 import { VERSION } from './version.js';
 
@@ -67,7 +69,11 @@ export function createBridge(options = {}, env = process.env) {
     const cache = config.cacheFile
         ? createResponseCache({ file: config.cacheFile, maxBodyBytes: config.cacheMaxBodyBytes, maxTotalBytes: config.cacheMaxTotalBytes })
         : null;
-    const proxy = createProxy({ config, logger, stats, reachability, cache });
+    // Beside the cache in its file, so a till restarted mid-outage still
+    // knows who was signed in; in memory without one.
+    const tokens = createTokenLedger({ file: config.cacheFile });
+    const cors = createCors({ corsOrigins: config.corsOrigins });
+    const proxy = createProxy({ config, logger, stats, reachability, cors, tokens, cache });
 
     const listeningUrl = () => {
         const addr = server.address();
@@ -75,7 +81,7 @@ export function createBridge(options = {}, env = process.env) {
         return typeof addr === 'string' ? addr : formatOrigin(config.host, addr.port);
     };
 
-    const handleStatus = createStatusHandler({ config, stats, probe, listeningUrl, reachability, cache });
+    const handleStatus = createStatusHandler({ config, stats, probe, listeningUrl, reachability, cache, tokens });
 
     const server = http.createServer((req, res) => {
         if (pathnameOf(req.url) === config.statusPath) {
@@ -129,6 +135,7 @@ export function createBridge(options = {}, env = process.env) {
                 stopProbing();
                 proxy.close();
                 cache?.close();
+                tokens.close();
             };
             return new Promise((resolve) => {
                 if (!server.listening) { done(); resolve(); return; }
@@ -140,7 +147,7 @@ export function createBridge(options = {}, env = process.env) {
 
         /** The same payload `GET /bridge/status` returns, for an in-process host. */
         status() {
-            return buildStatus({ config, stats, probe, listening: listeningUrl(), reachability, cache });
+            return buildStatus({ config, stats, probe, listening: listeningUrl(), reachability, cache, tokens });
         },
     };
 

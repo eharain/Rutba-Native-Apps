@@ -18,6 +18,8 @@ const USAGE = `rutba sync-bridge ${VERSION} - pass-through proxy, with a read ca
   --host <addr>      interface to bind          (env RUTBA_BRIDGE_HOST, default 127.0.0.1)
   --log <level>      off | summary | headers    (env RUTBA_BRIDGE_LOG, default summary)
   --status-path <p>  the bridge's own route     (default /bridge/status)
+  --cors <origins>   the page origins whose CORS the bridge answers itself, comma-separated
+                                                (env RUTBA_BRIDGE_CORS_ORIGINS)
   --cache <file>     keep reads in this SQLite file and answer from it offline
                                                 (env RUTBA_BRIDGE_CACHE_FILE; none = no cache)
   --version, --help
@@ -32,6 +34,7 @@ function parseArgs(argv) {
         '--log': 'log',
         '--status-path': 'statusPath',
         '--cache': 'cacheFile',
+        '--cors': 'corsOrigins',
     };
 
     for (let i = 0; i < argv.length; i += 1) {
