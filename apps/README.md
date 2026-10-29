@@ -98,7 +98,7 @@ and this shell takes them all, so those tools drive it unchanged:
 
 | Switch | Effect |
 |---|---|
-| `RUTBA_WINDOW_SIZE=1456x910` | the window's size, whatever was saved |
+| `RUTBA_WINDOW_SIZE=1456x910` | the page's own size (`innerWidth` x `innerHeight`), as Office's windows give it: a film run's app window has no frame and no menu bar, so window and page are one size |
 | `RUTBA_WINDOW_DISPLAY=offscreen` | to the right of every display, still drawn and typed into (Chromium's occlusion check is off, background throttling too) |
 | `RUTBA_WINDOW_DISPLAY=above` / `secondary` | above the primary display / centred on the largest other one |
 | `--user-data-dir=<dir>` | a profile folder of the run's own, never the person's sign-in |
@@ -106,11 +106,14 @@ and this shell takes them all, so those tools drive it unchanged:
 | `RUTBA_APP_URL=http://localhost:<port>` | a local film tenant (this computer only, as above) |
 
 The sign-in window follows the placement too, so in an off-screen run it is
-off screen as well.
+off screen as well. A window off every screen is shown at once rather than at
+its first paint. The shell prints `[shell] ready <url>` on stdout when the app
+window has loaded its first page of the app, so a tool can wait on that line
+rather than guess.
 
 `npm run check:window` in `rutba-desktop` is a real run in this mode against
 stand-ins on 127.0.0.1, driven over the debugging port. It checks the sign-in
-hand-back, the host lock, the AI tools and the film size (25 checks on
+hand-back, the host lock, the AI tools and the film size (26 checks on
 2026-10-29). Run it under the machine-wide Electron lock
 (`private/office-release-tools/withlock.sh`).
 

@@ -224,9 +224,12 @@ try {
         ai.end();
     }
 
-    // 3. The film size.
-    const size = await evaluate(app, '[window.outerWidth, window.outerHeight].join("x")');
-    check(size === '1456x910', `the window is the size asked for (${size})`);
+    // 3. The film size: the page itself, as Office's windows give it, with
+    // nothing (no menu bar) taking height off the top. And the line a film
+    // tool waits on.
+    const size = await evaluate(app, '[window.innerWidth, window.innerHeight].join("x")');
+    check(size === '1456x910', `the page is the size asked for (${size})`);
+    check(out.includes(`[shell] ready ${appOrigin}/`), 'the shell says when its first app page has loaded');
 } finally {
     child.kill();
     appServer.server.close();

@@ -24,7 +24,7 @@ import { app, BrowserWindow, clipboard, Menu, screen, shell, utilityProcess } fr
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isHiddenPlacement, windowBounds } from './display.js';
+import { forcedSize, isHiddenPlacement, windowBounds } from './display.js';
 import { resolveOrigins, route } from './host-guard.js';
 import { openChannel } from './mcp/channel.js';
 import { createTools } from './mcp/tools.js';
@@ -46,6 +46,7 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
         ? resolveOrigins(profile, { ...env, RUTBA_APP_URL: env.RUTBA_APP_URL || `http://127.0.0.1:${profile.local.devPort}` })
         : resolveOrigins(profile, env);
     const hidden = isHiddenPlacement(env);
+    const film = Boolean(forcedSize(env.RUTBA_WINDOW_SIZE));
 
     // Before ready: the profile folder and the taskbar identity. A film or a
     // check run names its own folder (--user-data-dir), so it never touches
@@ -80,6 +81,11 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
     function makeWindow(kind, bounds, parent) {
         const win = new BrowserWindow({
             ...bounds,
+            // A film asks for the page's own size (RUTBA_WINDOW_SIZE=1456x910 is
+            // a 1456x910 page, as Office's windows give it). The app window of
+            // a film run has no frame, so window and page are one size: asking
+            // Windows for a content size gave 1464x935 away from every display.
+            frame: !(film && kind === 'app'),
             title: profile.name,
             show: false,
             parent,
@@ -94,7 +100,13 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
                 additionalArguments: [`--rutba-app=${profile.key}`, `--rutba-window=${kind}`, `--rutba-mode=${local ? 'local' : 'online'}`],
             },
         });
-        win.once('ready-to-show', () => (hidden ? win.showInactive() : win.show()));
+        // A window off every screen is shown at once rather than at its first
+        // paint: a capture of a window not shown yet waits for a frame that a
+        // slow first start may take long to give.
+        if (hidden) win.showInactive();
+        else win.once('ready-to-show', () => win.show());
+        // No menu bar to take height off the top of a film.
+        if (film && kind === 'app') win.removeMenu();
         guard(win, kind);
         return win;
     }
@@ -220,6 +232,15 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
         main.on('closed', () => {
             main = null;
         });
+        // One line when the app window has loaded its first page of the app,
+        // for a tool that drives the window to wait on (a film, a check).
+        const ready = (_e) => {
+            const url = main?.webContents.getURL() ?? '';
+            if (route(url, origins) !== 'app') return;
+            main.webContents.off('did-finish-load', ready);
+            process.stdout.write(`[shell] ready ${url}\n`);
+        };
+        main.webContents.on('did-finish-load', ready);
         main.loadURL(origins.url);
     }
 
