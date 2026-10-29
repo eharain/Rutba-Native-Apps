@@ -108,6 +108,53 @@ and this shell takes them all, so those tools drive it unchanged:
 The sign-in window follows the placement too, so in an off-screen run it is
 off screen as well.
 
+`npm run check:window` in `rutba-desktop` is a real run in this mode against
+stand-ins on 127.0.0.1, driven over the debugging port. It checks the sign-in
+hand-back, the host lock, the AI tools and the film size (25 checks on
+2026-10-29). Run it under the machine-wide Electron lock
+(`private/office-release-tools/withlock.sh`).
+
+## AI tools (MCP)
+
+Each app's shell has AI tools an AI app on this computer can use over the
+Model Context Protocol (D-2026-10-29-04). They are modelled on Rutba Office's
+(`office apps/desktop/main/mcp`), and the protocol file is Office's own:
+
+- **Off unless the person turns them on**, in the app's menu (*Rutba CRM >
+  AI tools*): for this run, or always. *Copy the setup for an AI app* puts the
+  `mcpServers` entry on the clipboard. That entry is the shell's own program
+  run as Node (`ELECTRON_RUN_AS_NODE=1`, with `resources\mcp\start.cjs` in an
+  installed copy, or `packages/shell-common/mcp/node.js --app=<key>` from the
+  source).
+- **They act only as the signed-in person**, in the app's own window. They
+  read what the page shows and press what it offers, through an isolated
+  world, never the page's scripts or its stored sign-in. The window is bound
+  to its host, so nothing reaches another host.
+- **Every press is asked first**, in a dialog over the app window, and happens
+  only if the person allows it. Typing into a field saves nothing by itself.
+  A password field is never typed into and its value is never read.
+- **Every call is logged** in `ai-tools-log.jsonl` in the profile folder: the
+  tool, the page path, whether it was done and how long it took, never what was
+  read or typed. *Show what the AI tools did* opens its folder.
+- The AI app's process opens no window and listens on no port. It reaches
+  the running shell over a named pipe, keyed per run
+  (`ai-tools-channel.json` in the profile folder, as Office does). With the
+  shell closed or its tools off, a call says so and does nothing.
+
+| Tool | Does |
+|---|---|
+| `app_status` | which app, its host, the page shown now |
+| `read_page` | the page's text and headings (optionally after opening a path first) |
+| `list_controls` | buttons, links and fields, each with a ref; links to other hosts marked |
+| `open_page` | a page of this app, by path |
+| `fill` | type into a field (never a password field) |
+| `click` | press a control, after the person allows it |
+| `screenshot` | a picture of the window |
+
+API-level tools are next: one tool per `@rutba/api-client` descriptor, run as
+the signed-in person and with writes confirmed. They can come now that the
+repo is proprietary (owner, 2026-10-29: "Make it proprietary").
+
 ## Installers
 
 ```bat

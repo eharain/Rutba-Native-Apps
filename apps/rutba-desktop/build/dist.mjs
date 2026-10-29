@@ -72,7 +72,7 @@ function stage(profile) {
     return dir;
 }
 
-function config(profile) {
+function config(profile, dir) {
     return {
         appId: profile.appId,
         productName: profile.name,
@@ -84,6 +84,8 @@ function config(profile) {
         directories: { output: path.join(appDir, 'dist', profile.key), buildResources: here },
         files: ['**/*'],
         asar: true,
+        // The AI tools' start file sits beside the archive, where an AI app can name it (mcp/start.cjs).
+        extraResources: [{ from: path.join(dir, 'node_modules', '@rutba', 'shell-common', 'mcp', 'start.cjs'), to: 'mcp/start.cjs' }],
         win: { target: dirOnly ? ['dir'] : ['nsis'], icon: path.join(here, 'icon.png') },
         nsis: {
             oneClick: false,
@@ -107,7 +109,7 @@ for (const key of keys) {
     }
     const dir = stage(profile);
     const cfgFile = path.join(dir, '..', `${key}.builder.json`);
-    fs.writeFileSync(cfgFile, JSON.stringify(config(profile), null, 2));
+    fs.writeFileSync(cfgFile, JSON.stringify(config(profile, dir), null, 2));
     console.log(`\n== ${profile.name} (${profile.appId})`);
     const run = spawnSync(builder, ['--projectDir', dir, '--config', cfgFile, '--win', '--publish', 'never'], { stdio: 'inherit', shell: process.platform === 'win32' });
     if (run.status !== 0) failed++;

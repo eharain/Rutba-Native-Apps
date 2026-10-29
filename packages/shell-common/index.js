@@ -20,12 +20,14 @@
 //     --user-data-dir, --remote-debugging-port), so those tools drive this
 //     shell the way they drive Office.
 
-import { app, BrowserWindow, Menu, screen, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, Menu, screen, shell, utilityProcess } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isHiddenPlacement, windowBounds } from './display.js';
 import { resolveOrigins, route } from './host-guard.js';
+import { openChannel } from './mcp/channel.js';
+import { createTools } from './mcp/tools.js';
 import { wantsLocal } from './profile.js';
 
 export { pickProfile, wantsLocal } from './profile.js';
@@ -221,21 +223,106 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
         main.loadURL(origins.url);
     }
 
+    // AI tools (MCP, D-2026-10-29-04): off unless the person turns them on,
+    // for this run or always, as in Rutba Office (D-2026-10-16-06). While on,
+    // the channel an AI app's tools reach this window by is open (mcp/).
+    let aiMode = 'off';
+    let channel = null;
+    const aiFile = () => path.join(app.getPath('userData'), 'ai-tools.json');
+    const logFile = () => path.join(app.getPath('userData'), 'ai-tools-log.jsonl');
+
+    async function setAi(mode) {
+        aiMode = mode;
+        if (mode !== 'session') {
+            try {
+                fs.writeFileSync(aiFile(), JSON.stringify({ always: mode === 'always' }));
+            } catch {
+                /* the next start is off */
+            }
+        }
+        if (mode === 'off') {
+            channel?.close();
+            channel = null;
+        } else if (!channel) {
+            // A check run answers the press dialog itself (build/check-window.mjs).
+            const answer = env.RUTBA_SHELL_CHECK === '1' ? env.RUTBA_SHELL_CHECK_CONFIRM : null;
+            const tools = createTools({
+                profile,
+                origins,
+                getWindow: () => main,
+                dataDir: app.getPath('userData'),
+                confirm: answer ? async () => answer === 'allow' : null,
+            });
+            channel = await openChannel({
+                dir: app.getPath('userData'),
+                handle: (method, params) => {
+                    if (method !== 'call') throw new Error(`no method ${method}`);
+                    if (aiMode === 'off') throw new Error('closed');
+                    return tools.call(params.name, params.args);
+                },
+            });
+        }
+        buildMenu();
+    }
+
+    // What an AI app is given to start these tools: this program, run as Node.
+    function aiSetup() {
+        const args = app.isPackaged
+            ? [path.join(process.resourcesPath, 'mcp', 'start.cjs')]
+            : [path.join(here, 'mcp', 'node.js'), `--app=${profile.key}`];
+        if (dataDir) args.push(`--user-data-dir=${path.resolve(dataDir)}`);
+        return { mcpServers: { [`rutba-${profile.key}`]: { command: process.execPath, args, env: { ELECTRON_RUN_AS_NODE: '1' } } } };
+    }
+
+    function buildMenu() {
+        // No menu of Chromium's own: a View menu would offer DevTools and an
+        // address the guard never sees. Reload and zoom stay on the keyboard.
+        Menu.setApplicationMenu(Menu.buildFromTemplate([
+            {
+                label: profile.name,
+                submenu: [
+                    {
+                        label: 'AI tools',
+                        submenu: [
+                            { label: 'Off', type: 'radio', checked: aiMode === 'off', click: () => setAi('off') },
+                            { label: `On until ${profile.name} closes`, type: 'radio', checked: aiMode === 'session', click: () => setAi('session') },
+                            { label: 'Always on', type: 'radio', checked: aiMode === 'always', click: () => setAi('always') },
+                            { type: 'separator' },
+                            { label: 'Copy the setup for an AI app', click: () => clipboard.writeText(JSON.stringify(aiSetup(), null, 2)) },
+                            { label: 'Show what the AI tools did', click: () => shell.showItemInFolder(logFile()) },
+                        ],
+                    },
+                    { type: 'separator' },
+                    { role: 'reload' },
+                    { role: 'resetZoom' },
+                    { role: 'zoomIn' },
+                    { role: 'zoomOut' },
+                    { type: 'separator' },
+                    { role: 'quit' },
+                ],
+            },
+            { role: 'editMenu' },
+        ]));
+    }
+
     app.on('second-instance', () => {
         if (!main) return;
         if (main.isMinimized()) main.restore();
         main.focus();
     });
 
-    app.whenReady().then(() => {
-        // No menu of Chromium's own: a View menu would offer DevTools and an
-        // address the guard never sees. Reload and zoom stay on the keyboard.
-        Menu.setApplicationMenu(Menu.buildFromTemplate([
-            { label: profile.name, submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'quit' }] },
-            { role: 'editMenu' },
-        ]));
+    app.whenReady().then(async () => {
+        buildMenu();
         if (local) startBridge();
         createMain();
+        let always = false;
+        try {
+            always = JSON.parse(fs.readFileSync(aiFile(), 'utf8')).always === true;
+        } catch {
+            /* off */
+        }
+        const asked = env.RUTBA_AI_TOOLS;
+        if (asked === 'session' || asked === 'always' || always) await setAi(asked === 'session' ? 'session' : 'always');
     });
 
     app.on('window-all-closed', () => {
@@ -243,6 +330,8 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
     });
 
     app.on('will-quit', () => {
+        channel?.close();
+        channel = null;
         bridge?.kill();
         bridge = null;
     });

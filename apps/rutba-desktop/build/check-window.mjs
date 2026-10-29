@@ -62,7 +62,11 @@ const appServer = await serve((req, res) => {
     const u = new URL(req.url, 'http://x');
     res.writeHead(200, { 'content-type': 'text/html' });
     if (u.pathname === '/auth/callback') {
-        res.end(html(`<p id="done">callback</p><script>document.title = 'signed-in note=' + sessionStorage.getItem('trip') + ' code=' + new URLSearchParams(location.search).get('code');</script>`));
+        res.end(html(`<h1>Contacts</h1><p id="done">callback</p>
+          <label>Name <input id="name"></label> <input type="password" aria-label="Secret" value="hunter2">
+          <button type="button" onclick="document.title = 'saved:' + document.getElementById('name').value">Save</button>
+          <a href="https://books.rutba.io/">Books</a>
+          <script>document.title = 'signed-in note=' + sessionStorage.getItem('trip') + ' code=' + new URLSearchParams(location.search).get('code');</script>`));
         return;
     }
     res.end(html(`<p>home</p><script>
@@ -82,10 +86,40 @@ const child = spawn(electron, [appDir, '--app=crm', `--user-data-dir=${profileDi
         RUTBA_WINDOW_DISPLAY: 'offscreen',
         RUTBA_WINDOW_SIZE: '1456x910',
         RUTBA_SHELL_CHECK: '1',
+        RUTBA_SHELL_CHECK_CONFIRM: 'allow',
+        RUTBA_AI_TOOLS: 'session',
         ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
 });
+
+// An AI app's side: the shell's own MCP program, run as Node, over stdio.
+function mcpClient() {
+    const proc = spawn(electron, [path.join(root, 'packages', 'shell-common', 'mcp', 'node.js'), '--app=crm', `--user-data-dir=${profileDir}`], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let buffered = '';
+    const waiting = new Map();
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (d) => {
+        buffered += d;
+        let at;
+        while ((at = buffered.indexOf('\n')) >= 0) {
+            const msg = JSON.parse(buffered.slice(0, at));
+            buffered = buffered.slice(at + 1);
+            waiting.get(msg.id)?.(msg);
+        }
+    });
+    let next = 1;
+    const ask = (method, params) => new Promise((resolve) => {
+        const id = next++;
+        waiting.set(id, resolve);
+        proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+    const call = async (name, args = {}) => (await ask('tools/call', { name, arguments: args })).result;
+    return { ask, call, end: () => proc.stdin.end(), proc };
+}
 let out = '';
 child.stdout.on('data', (d) => { out += d; });
 child.stderr.on('data', (d) => { out += d; });
@@ -155,6 +189,39 @@ try {
         await evaluate(app, `window.open('https://books.rutba.io/x', '_blank'); 'ok'`);
         await wait(1000);
         check((await targets()).length === 1 && out.slice(before).includes('[outside] https://books.rutba.io/x'), 'a new window to another host opens no window and goes to the browser');
+    }
+
+    // 4. The AI tools, as an AI app uses them, acting in the signed-in window.
+    {
+        const ai = mcpClient();
+        const init = await ai.ask('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'check' } });
+        check(init.result?.serverInfo?.name === 'rutba-crm', `MCP answers as rutba-crm (${init.result?.serverInfo?.name})`);
+        const listed = (await ai.ask('tools/list', {})).result?.tools?.map((t) => t.name) ?? [];
+        check(['app_status', 'read_page', 'list_controls', 'open_page', 'fill', 'click', 'screenshot'].every((n) => listed.includes(n)), `seven tools listed (${listed.join(', ')})`);
+        const status = JSON.parse((await ai.call('app_status')).content[0].text);
+        check(status.host === appOrigin, `app_status names the app's own host (${status.host})`);
+        const page = JSON.parse((await ai.call('read_page')).content[0].text);
+        check(page.headings.includes('Contacts') && page.text.includes('callback'), 'read_page reads the page');
+        const { controls } = JSON.parse((await ai.call('list_controls')).content[0].text);
+        const field = controls.find((c) => c.label.startsWith('Name'));
+        const secret = controls.find((c) => c.type === 'password');
+        const save = controls.find((c) => c.label === 'Save');
+        const books = controls.find((c) => c.label === 'Books');
+        check(Boolean(field && save), 'list_controls finds the field and the button');
+        check(secret && !JSON.stringify(secret).includes('hunter2'), 'a password field is listed without its value');
+        check(books?.otherHost === 'books.rutba.io' && books.path === null, 'a link to another host is marked as such');
+        check(!(await ai.call('fill', { ref: field.ref, value: 'Hazel Row' })).isError, 'fill types into the field');
+        check((await ai.call('fill', { ref: secret.ref, value: 'x' })).isError === true, 'fill refuses a password field');
+        const pressed = await ai.call('click', { ref: save.ref });
+        await wait(500);
+        const titled = (await targets()).find((t) => t.id === app.id)?.title;
+        check(!pressed.isError && titled === 'saved:Hazel Row', `click presses Save once the person allows it (${titled})`);
+        check((await ai.call('open_page', { path: '//books.rutba.io/' })).isError === true, 'open_page refuses another host');
+        const shot = await ai.call('screenshot');
+        check(shot.content?.[0]?.type === 'image' && shot.content[0].data.length > 1000, 'screenshot returns a picture');
+        const log = fs.readFileSync(path.join(profileDir, 'ai-tools-log.jsonl'), 'utf8');
+        check(log.includes('"tool":"click"') && !log.includes('Hazel Row') && !log.includes('hunter2'), 'every call is logged, never what was read or typed');
+        ai.end();
     }
 
     // 3. The film size.
