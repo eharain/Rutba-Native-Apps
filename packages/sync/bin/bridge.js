@@ -11,13 +11,15 @@
 import { createBridge } from '../index.js';
 import { VERSION } from '../lib/version.js';
 
-const USAGE = `rutba sync-bridge ${VERSION} - transparent pass-through proxy
+const USAGE = `rutba sync-bridge ${VERSION} - pass-through proxy, with a read cache for offline
 
   --upstream <url>   base URL of the real API   (env RUTBA_BRIDGE_UPSTREAM)
   --port <n>         port to listen on          (env RUTBA_BRIDGE_PORT, default 4030)
   --host <addr>      interface to bind          (env RUTBA_BRIDGE_HOST, default 127.0.0.1)
   --log <level>      off | summary | headers    (env RUTBA_BRIDGE_LOG, default summary)
   --status-path <p>  the bridge's own route     (default /bridge/status)
+  --cache <file>     keep reads in this SQLite file and answer from it offline
+                                                (env RUTBA_BRIDGE_CACHE_FILE; none = no cache)
   --version, --help
 `;
 
@@ -29,6 +31,7 @@ function parseArgs(argv) {
         '--host': 'host',
         '--log': 'log',
         '--status-path': 'statusPath',
+        '--cache': 'cacheFile',
     };
 
     for (let i = 0; i < argv.length; i += 1) {

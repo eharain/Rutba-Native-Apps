@@ -33,7 +33,8 @@ function formatRequest(record) {
     if (record.error) {
         return `[bridge] ${method} ${record.path} ✗ ${record.error} (${record.durationMs} ms)`;
     }
-    return `[bridge] ${method} ${record.path} → ${record.status} (${record.durationMs} ms, ${humanBytes(record.resBytes)})`;
+    const from = record.cache ? `, from the cache, ${record.cache.ageS} s old` : '';
+    return `[bridge] ${method} ${record.path} → ${record.status} (${record.durationMs} ms, ${humanBytes(record.resBytes)}${from})`;
 }
 
 function defaultSink(record) {
@@ -74,7 +75,7 @@ export function createLogger(config) {
         withHeaders,
 
         /** One completed (or failed) proxied request. */
-        request({ method, target, status, durationMs, resBytes, error, reqHeaders, resHeaders }) {
+        request({ method, target, status, durationMs, resBytes, error, reqHeaders, resHeaders, cache }) {
             if (!enabled) return;
             emit({
                 kind: 'request',
@@ -85,6 +86,7 @@ export function createLogger(config) {
                 durationMs,
                 resBytes: resBytes ?? 0,
                 error: error ? (error.code || error.message) : null,
+                cache: cache ?? null,
                 reqHeaders: withHeaders && reqHeaders ? redactHeaders(reqHeaders) : undefined,
                 resHeaders: withHeaders && resHeaders ? redactHeaders(resHeaders) : undefined,
             });

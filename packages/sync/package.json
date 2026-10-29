@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "UNLICENSED",
-  "description": "The Rutba sync package: the offline sync-bridge (phase 1, pass-through proxy) and the contract-level replication engine that replaces strapi-content-sync-pro. One engine, four consumers - desktop replica, CMS promotion, instance-to-instance copy-over, tenant cloning.",
+  "description": "The Rutba sync package: the offline sync-bridge (a pass-through proxy with a response cache for reads while offline) and the contract-level replication engine that replaces strapi-content-sync-pro. One engine, four consumers - desktop replica, CMS promotion, instance-to-instance copy-over, tenant cloning.",
   "type": "module",
   "main": "./index.js",
   "module": "./index.js",
@@ -13,8 +13,9 @@
   },
   "scripts": {
     "start": "node bin/bridge.js",
-    "test": "node test/unit.js && node test/engine.js && node test/apply.js",
+    "test": "node test/unit.js && node --no-warnings test/cache.js && node test/engine.js && node test/apply.js",
     "test:bridge": "node test/unit.js",
+    "test:cache": "node --no-warnings test/cache.js",
     "test:engine": "node test/engine.js",
     "test:apply": "node test/apply.js"
   },

@@ -22,7 +22,7 @@ They differ in manifest, not in mechanism, so they get one implementation.
 
 | | What it is | Status |
 |---|---|---|
-| [**the bridge**](#the-bridge) | a transparent pass-through proxy in front of the Rutba API | phase 1, done |
+| [**the bridge**](#the-bridge) | a transparent pass-through proxy in front of the Rutba API, which answers reads it has seen while the API cannot be reached | phase 1 done; phase 2's response cache done, the replica next |
 | [**the engine**](#the-engine) | contract-level replication - the replacement for `strapi-content-sync-pro` | v1: read + plan + apply, done; media hand-off and the core module next |
 
 The two are independent today. The bridge's later phases (replica + outbox)
@@ -280,16 +280,20 @@ sets all agree.
 
 `import { createBridge } from '@rutba/sync'`
 
-**This is phase 1 and phase 1 only: a transparent pass-through proxy.** No
-caching, no replica, no outbox, no offline behaviour of any kind - see
-[`docs/todo/offline-pos-options.md`](../../docs/offline-pos-options.md) §10.2.
+**Phase 1, a transparent pass-through proxy, and the first part of phase 2,
+the response cache** ([`offline-pos-options.md`](../../docs/offline-pos-options.md)
+§10.2, [01-sync-core.md](../../docs/offline-desktop-program/01-sync-core.md)
+sections 1 and 2). No replica, no outbox: a write while the API is gone still
+fails, as it does without the bridge.
 
 > Phase 1 in particular is deliberately boring: the bridge earns trust as a
 > proxy before it is allowed to be clever.
 
-The value of this phase is the seam, and the proof that going through it
+The value of phase 1 is the seam, and the proof that going through it
 changes nothing. A POS pointed at the bridge must behave exactly as one
-pointed at the API. Everything here is in service of that.
+pointed at the API. Online, that is still all it does: the cache keeps a copy
+beside the stream and changes no answer.
+[Reads while offline](#reads-while-offline) is what phase 2 adds.
 
 ## Use
 
@@ -334,6 +338,8 @@ node packages/sync/bin/bridge.js --upstream http://localhost:4020 --port 4030
 --host <addr>      interface to bind          (env RUTBA_BRIDGE_HOST, default 127.0.0.1)
 --log <level>      off | summary | headers    (env RUTBA_BRIDGE_LOG, default summary)
 --status-path <p>  the bridge's own route     (default /bridge/status)
+--cache <file>     keep reads in this SQLite file and answer from it offline
+                                              (env RUTBA_BRIDGE_CACHE_FILE; none = no cache)
 ```
 
 Loopback by default (§10.3: "a single till never opens a port to the shop
@@ -364,10 +370,13 @@ The one route the bridge answers itself.
 
 ```json
 {
-  "bridge":   { "version": "0.1.0", "mode": "passthrough", "startedAt": "…", "uptimeMs": 4364, "listening": "http://127.0.0.1:4030" },
+  "bridge":   { "version": "0.1.0", "mode": "read-cache", "startedAt": "…", "uptimeMs": 4364, "listening": "http://127.0.0.1:4030" },
   "upstream": { "url": "http://localhost:4020", "reachable": true, "statusCode": 404, "latencyMs": 23,
                 "error": null, "lastContactAt": "…", "lastErrorAt": null, "lastError": null },
-  "requests": { "proxied": 12, "failed": 0 }
+  "reachability": { "state": "online", "since": "…", "changes": 0, "failuresInARow": 0 },
+  "cache":    { "entries": 31, "bytes": 412803, "oldestAt": "…", "newestAt": "…",
+                "stored": 40, "hits": 0, "misses": 0, "lastServedAt": null, "lastServedStoredAt": null },
+  "requests": { "proxied": 12, "failed": 0, "servedFromCache": 0 }
 }
 ```
 
@@ -377,14 +386,74 @@ The one route the bridge answers itself.
   sent, so it never depends on a session.
 - `lastContactAt` / `lastError` come from **real proxied traffic**, which is
   the more honest signal of the two.
-- `mode: "passthrough"` says this bridge has no offline behaviour, so a client
-  need not infer that from a version number.
+- `mode` says what the bridge does without the upstream: `"passthrough"`
+  (nothing; no cache file) or `"read-cache"` (answers reads it has kept), so
+  a client need not infer that from a version number. `cache` is `null`
+  without a cache file.
+- `reachability` is the debounced state the bridge acts on, as against
+  `upstream.reachable`, which is one probe. It is what the shell's
+  connectivity indicator shows.
+- Nothing in it names a path, a query or a token.
 
 The reserved namespace is that **one exact pathname**. `/bridge/statuses`,
 `/bridge/status/` and `/bridge` all proxy like anything else. The path is
 reserved for every verb though - `GET`/`HEAD` answer, `OPTIONS` preflights,
 anything else is a `405`. A route that answered `GET` and proxied `POST` would
 be a trap, not a tight namespace.
+
+## Reads while offline
+
+Given a cache file (`cacheFile`, `--cache`, `RUTBA_BRIDGE_CACHE_FILE`; the
+desktop shell puts it in the app's profile folder,
+`bridge/response-cache.sqlite`), the bridge keeps a copy of each read it
+passes and gives it back while the upstream cannot be reached. This is layer 1
+of [§4](../../docs/offline-pos-options.md): settings, enums, the branch and
+desk, and every list already seen. A search nobody has typed before is the
+replicator's (layer 2), which is next.
+
+**What is kept.** A `GET` the upstream answered `200`, whole, up to
+`cacheMaxBodyBytes` (4 MB; media under `/uploads` included, which the till's
+pages load through the bridge), and the CORS preflight (`OPTIONS` with
+`Access-Control-Request-Method`) the upstream answered `200` or `204`. The
+till's page and the bridge are two origins, so every signed-in read is
+preceded by a preflight, whose answer the browser keeps for seconds only:
+without a kept one, the browser would never ask for the kept read. A
+preflight's answer carries no data; it only lets the page ask. Never anything under an `/auth/` path, a
+response that sets a cookie, or one marked `Cache-Control: no-store`. The
+oldest entries go once the file passes `cacheMaxTotalBytes` (256 MB).
+
+**Who it answers.** The key is the method, the path and the query with its
+keys in order (so `?b=2&a=1` and `?a=1&b=2`, and `qs`'s brackets written
+plain or encoded, are one request), bound to hashes of the request's own
+`Authorization`, `Cookie`, `Origin` and `Accept-Encoding` (and, for a
+preflight, the method and headers it asks leave for). One person's copy
+is never given to another on the same till, and a made-up token finds
+nothing.
+
+**When it answers.**
+
+| The upstream | A read seen before | A read never seen | A write |
+|---|---|---|---|
+| answers (any status) | the upstream's answer, and the copy refreshed | the upstream's answer | the upstream's answer |
+| refuses, resets, or has not begun to answer a read in `upstreamTimeoutMs` (8 s) | the kept copy | the connection dropped, as without the bridge | the connection dropped, as without the bridge |
+| the bridge is offline | the kept copy at once, without asking the upstream first | asked anyway: it may be back | asked anyway |
+
+A kept answer carries `Age` (seconds since it was kept) and
+`X-Rutba-Bridge-Cache: hit; stored-at=<time>`, and names both in
+`Access-Control-Expose-Headers` when the answer is a CORS one, because the
+till's page is another origin and its scripts could not read them otherwise.
+A stale price shown without its age is a support call.
+
+The time limit is on the start of an answer only, so a long stream is never
+cut, and never on a write: a write cut on its way could not be told from one
+that never left.
+
+**Online and offline.** `failAfter` (2) network failures in a row, from
+requests or from the status probe, make the bridge offline; an HTTP status of
+any kind is the upstream answering and counts as none. While offline the
+bridge asks the upstream every `offlineProbeMs` (3 s) whether it is back, and
+the first answer makes it online again. The two states and their changes are
+in `/bridge/status` and `bridge.reachability`.
 
 ## What "transparent" means here, precisely
 
@@ -505,22 +574,24 @@ never take a request down with it.
 npm run test:bridge --workspace=@rutba/sync
 ```
 
-46 assertions (`test/engine.js` adds the engine's 44; `npm test` runs both), no
-framework, no fixtures, loopback only. The round-trip half runs a real bridge
+46 assertions, and `npm run test:cache` 29 more for the response cache and
+the offline state (`test/engine.js` and `test/apply.js` add the engine's;
+`npm test` runs them all), no framework, no fixtures, loopback only. The
+cache tests stop, hang and restart a real upstream behind a real bridge. The round-trip half runs a real bridge
 in front of a real upstream and uses `node:http` rather than `axios` or `fetch`
 as the client, because both of those normalise headers and hide duplicates -
 exactly the things this phase has to prove it preserves.
 
 ## Not here, on purpose
 
-Response caching, collection mirroring, local reads, SQLite, api/core
+Collection mirroring, local reads beyond the response cache, api/core
 hosting, the outbox, provisional `loc_` ids, replay, conflict handling,
 `Idempotency-Key`, descriptor `offline:` policy, Electron packaging, and the
 §10.2a discovery/attachment handshake (which exists only because a *browser*
 till has to find and trust an *external* bridge - the desktop container starts
 the bridge and knows its own port).
 
-There are no abstractions "ready for" any of it either. Phase 2 gets to decide
-its own shape - including how much of the engine above it reuses. The engine
+There are no abstractions "ready for" any of it either. The rest of phase 2 gets
+to decide its own shape - including how much of the engine above it reuses. The engine
 being in the same package is a fact about where the code lives, not a claim
 that the bridge already depends on it. It does not.

@@ -21,6 +21,9 @@ export function createStats() {
         lastContactAt: null,
         lastErrorAt: null,
         lastError: null,
+        servedFromCache: 0,
+        lastCacheServeAt: null,
+        lastCacheServeStoredAt: null,
         markContact() {
             this.proxied += 1;
             this.lastContactAt = Date.now();
@@ -29,6 +32,11 @@ export function createStats() {
             this.failed += 1;
             this.lastErrorAt = Date.now();
             this.lastError = err ? (err.code || err.message) : 'unknown';
+        },
+        markServedFromCache(storedAt) {
+            this.servedFromCache += 1;
+            this.lastCacheServeAt = Date.now();
+            this.lastCacheServeStoredAt = storedAt;
         },
     };
 }
@@ -41,8 +49,10 @@ export function createStats() {
  * proof of life. No credentials are sent, so this never depends on a session.
  *
  * Results are cached briefly so a status poll can't turn into a probe storm.
+ * Each fresh result is also reported to `onResult`, which is how the
+ * bridge's reachability state hears that an offline upstream is back.
  */
-export function createUpstreamProbe({ config }) {
+export function createUpstreamProbe({ config, onResult = null }) {
     const transport = config.upstream.protocol === 'https:' ? https : http;
     let cached = null;
     let inflight = null;
@@ -81,6 +91,7 @@ export function createUpstreamProbe({ config }) {
         inflight = run().then((result) => {
             cached = { at: Date.now(), result };
             inflight = null;
+            onResult?.(result);
             return result;
         });
         return inflight;
@@ -91,15 +102,16 @@ function iso(ms) {
     return ms ? new Date(ms).toISOString() : null;
 }
 
-export async function buildStatus({ config, stats, probe, listening }) {
+export async function buildStatus({ config, stats, probe, listening, reachability, cache }) {
     const upstream = await probe();
     return {
         bridge: {
             version: VERSION,
-            // Phase 1 has no offline behaviour at all. Saying so in the payload
-            // means a client can tell a pass-through bridge from a later one
-            // without guessing from its version number.
-            mode: 'passthrough',
+            // What the bridge does when the upstream is gone: 'passthrough'
+            // (nothing, phase 1) or 'read-cache' (answers reads it has seen,
+            // phase 2). Saying so in the payload means a client can tell them
+            // apart without guessing from a version number.
+            mode: cache ? 'read-cache' : 'passthrough',
             startedAt: iso(stats.startedAt),
             uptimeMs: Date.now() - stats.startedAt,
             listening,
@@ -114,14 +126,25 @@ export async function buildStatus({ config, stats, probe, listening }) {
             lastErrorAt: iso(stats.lastErrorAt),
             lastError: stats.lastError,
         },
+        // The debounced state the bridge acts on (lib/reachability.js), as
+        // against `upstream.reachable`, which is this one probe.
+        reachability: reachability.snapshot(),
+        cache: cache
+            ? {
+                ...cache.stats(),
+                lastServedAt: iso(stats.lastCacheServeAt),
+                lastServedStoredAt: iso(stats.lastCacheServeStoredAt),
+            }
+            : null,
         requests: {
             proxied: stats.proxied,
             failed: stats.failed,
+            servedFromCache: stats.servedFromCache,
         },
     };
 }
 
-export function createStatusHandler({ config, stats, probe, listeningUrl }) {
+export function createStatusHandler({ config, stats, probe, listeningUrl, reachability, cache }) {
     return async function handleStatus(req, res) {
         // The POS chrome's connectivity indicator reads this from a different
         // origin. Allowing it is safe: the payload carries no credentials and
@@ -151,6 +174,8 @@ export function createStatusHandler({ config, stats, probe, listeningUrl }) {
             stats,
             probe,
             listening: listeningUrl(),
+            reachability,
+            cache,
         }));
 
         res.writeHead(200, {

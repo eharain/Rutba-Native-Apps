@@ -6,11 +6,15 @@
  * desktop replica, CMS staging→production promotion, instance↔instance
  * copy-over, and cloning golden content into a freshly provisioned tenant.
  *
- *   createBridge   the offline sync-bridge, phase 1 (docs/todo/offline-pos-options.md
+ *   createBridge   the offline sync-bridge (docs/offline-pos-options.md
  *                  §10.2): a transparent pass-through proxy in front of the
- *                  Rutba API, plus `GET /bridge/status`. No cache, no replica,
- *                  no outbox. The bridge earns trust as a proxy before it is
- *                  allowed to be clever.
+ *                  Rutba API, plus `GET /bridge/status`. Given a cache file it
+ *                  keeps each read it passes and answers from it while the
+ *                  API cannot be reached (phase 2's layer 1, lib/cache.js),
+ *                  with a debounced online/offline state
+ *                  (lib/reachability.js). No replica and no outbox yet.
+ *                  The bridge earns trust as a proxy before it is allowed to
+ *                  be clever.
  *
  *   planRun etc.   the replication engine - manifest, identity, schema
  *                  analysis and planning. Pure: it performs no I/O, so a plan
@@ -23,6 +27,8 @@
 
 export { createBridge } from './lib/bridge.js';
 export { resolveConfig, parseUpstream, DEFAULTS } from './lib/config.js';
+export { createResponseCache, normalizeTarget, cacheKey } from './lib/cache.js';
+export { createReachability } from './lib/reachability.js';
 export { VERSION } from './lib/version.js';
 
 export {

@@ -13,6 +13,13 @@ export const DEFAULTS = Object.freeze({
     probeTimeoutMs: 2000,
     probeCacheMs: 1000,
     log: 'summary',
+    // Phase 2 (01-sync-core.md sections 1 and 2).
+    cacheFile: null,
+    cacheMaxBodyBytes: 4 * 1024 * 1024,
+    cacheMaxTotalBytes: 256 * 1024 * 1024,
+    upstreamTimeoutMs: 8000,
+    failAfter: 2,
+    offlineProbeMs: 3000,
 });
 
 /**
@@ -106,6 +113,10 @@ function toPort(value, label) {
  * @param {string} [options.statusPath]  the bridge's own route; everything else proxies
  * @param {boolean|string} [options.log] log verbosity - see parseLogLevel
  * @param {(record: object) => void} [options.onLog]  log sink; defaults to console
+ * @param {string} [options.cacheFile]   the response cache's SQLite file; none = no cache (phase 1)
+ * @param {number} [options.upstreamTimeoutMs]  a read the upstream has not begun to answer by then failed (0 = never)
+ * @param {number} [options.failAfter]   network failures in a row before the bridge is offline
+ * @param {number} [options.offlineProbeMs]     how often an offline bridge checks whether the upstream is back
  * @param {object} [env]
  */
 export function resolveConfig(options = {}, env = process.env) {
@@ -128,5 +139,11 @@ export function resolveConfig(options = {}, env = process.env) {
         onLog: typeof options.onLog === 'function' ? options.onLog : null,
         probeTimeoutMs: Number(firstDefined(options.probeTimeoutMs, env.RUTBA_BRIDGE_PROBE_TIMEOUT_MS, DEFAULTS.probeTimeoutMs)),
         probeCacheMs: Number(firstDefined(options.probeCacheMs, env.RUTBA_BRIDGE_PROBE_CACHE_MS, DEFAULTS.probeCacheMs)),
+        cacheFile: firstDefined(options.cacheFile, env.RUTBA_BRIDGE_CACHE_FILE) ?? DEFAULTS.cacheFile,
+        cacheMaxBodyBytes: Number(firstDefined(options.cacheMaxBodyBytes, DEFAULTS.cacheMaxBodyBytes)),
+        cacheMaxTotalBytes: Number(firstDefined(options.cacheMaxTotalBytes, DEFAULTS.cacheMaxTotalBytes)),
+        upstreamTimeoutMs: Number(firstDefined(options.upstreamTimeoutMs, env.RUTBA_BRIDGE_UPSTREAM_TIMEOUT_MS, DEFAULTS.upstreamTimeoutMs)),
+        failAfter: Math.max(1, Number(firstDefined(options.failAfter, DEFAULTS.failAfter))),
+        offlineProbeMs: Number(firstDefined(options.offlineProbeMs, DEFAULTS.offlineProbeMs)),
     });
 }

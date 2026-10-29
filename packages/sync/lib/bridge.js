@@ -9,9 +9,11 @@
 
 import http from 'node:http';
 
+import { createResponseCache } from './cache.js';
 import { resolveConfig } from './config.js';
 import { createLogger } from './log.js';
 import { createProxy } from './proxy.js';
+import { createReachability } from './reachability.js';
 import { createStats, createUpstreamProbe, createStatusHandler, buildStatus } from './status.js';
 import { VERSION } from './version.js';
 
@@ -29,14 +31,43 @@ function formatOrigin(address, port) {
 
 /**
  * @param {import('./config.js').resolveConfig} [options]
- * @returns a server handle: { config, server, version, listen, close, status, url, port, listening }
+ * @returns a server handle: { config, server, version, listen, close, status, url, port, listening, reachability }
  */
 export function createBridge(options = {}, env = process.env) {
     const config = resolveConfig(options, env);
     const logger = createLogger(config);
     const stats = createStats();
-    const probe = createUpstreamProbe({ config });
-    const proxy = createProxy({ config, logger, stats });
+
+    // Offline, the bridge asks the upstream every `offlineProbeMs` whether it
+    // is back, so the first sale after the line returns goes up, rather than
+    // waiting for a request that the cache would otherwise have answered.
+    let offlineTimer = null;
+    const stopProbing = () => {
+        clearInterval(offlineTimer);
+        offlineTimer = null;
+    };
+    const reachability = createReachability({
+        failAfter: config.failAfter,
+        onChange(state) {
+            logger.event(state === 'offline' ? 'upstream unreachable: offline' : 'upstream answering again: online', config.upstream.href, state === 'offline' ? 'warn' : 'info');
+            stopProbing();
+            if (state === 'offline' && config.offlineProbeMs > 0) {
+                offlineTimer = setInterval(() => { probe({ maxAgeMs: 0 }); }, config.offlineProbeMs);
+                offlineTimer.unref?.();
+            }
+        },
+    });
+    const probe = createUpstreamProbe({
+        config,
+        onResult(result) {
+            if (result.reachable) reachability.markAnswer();
+            else reachability.markFailure();
+        },
+    });
+    const cache = config.cacheFile
+        ? createResponseCache({ file: config.cacheFile, maxBodyBytes: config.cacheMaxBodyBytes, maxTotalBytes: config.cacheMaxTotalBytes })
+        : null;
+    const proxy = createProxy({ config, logger, stats, reachability, cache });
 
     const listeningUrl = () => {
         const addr = server.address();
@@ -44,7 +75,7 @@ export function createBridge(options = {}, env = process.env) {
         return typeof addr === 'string' ? addr : formatOrigin(config.host, addr.port);
     };
 
-    const handleStatus = createStatusHandler({ config, stats, probe, listeningUrl });
+    const handleStatus = createStatusHandler({ config, stats, probe, listeningUrl, reachability, cache });
 
     const server = http.createServer((req, res) => {
         if (pathnameOf(req.url) === config.statusPath) {
@@ -76,12 +107,15 @@ export function createBridge(options = {}, env = process.env) {
         },
         get url() { return listeningUrl(); },
 
+        /** 'online' or 'offline', debounced (lib/reachability.js). */
+        get reachability() { return reachability.state; },
+
         listen() {
             return new Promise((resolve, reject) => {
                 const onError = (err) => { server.off('listening', onListening); reject(err); };
                 const onListening = () => {
                     server.off('error', onError);
-                    logger.event(`listening on ${listeningUrl()} → ${config.upstream.href}`, `pass-through, log=${config.log}`);
+                    logger.event(`listening on ${listeningUrl()} → ${config.upstream.href}`, `${cache ? 'read cache' : 'pass-through'}, log=${config.log}`);
                     resolve(handle);
                 };
                 server.once('error', onError);
@@ -91,17 +125,22 @@ export function createBridge(options = {}, env = process.env) {
         },
 
         close() {
+            const done = () => {
+                stopProbing();
+                proxy.close();
+                cache?.close();
+            };
             return new Promise((resolve) => {
-                if (!server.listening) { proxy.close(); resolve(); return; }
+                if (!server.listening) { done(); resolve(); return; }
                 logger.event('closing');
-                server.close(() => { proxy.close(); resolve(); });
+                server.close(() => { done(); resolve(); });
                 server.closeIdleConnections?.();
             });
         },
 
         /** The same payload `GET /bridge/status` returns, for an in-process host. */
         status() {
-            return buildStatus({ config, stats, probe, listening: listeningUrl() });
+            return buildStatus({ config, stats, probe, listening: listeningUrl(), reachability, cache });
         },
     };
 
