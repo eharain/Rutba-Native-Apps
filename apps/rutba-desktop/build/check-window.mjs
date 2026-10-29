@@ -15,9 +15,11 @@
 //      web addresses to the person's browser instead (D-2026-10-29-06);
 //   3. the window has the size it was asked for;
 //   4. the AI tools act in the signed-in window;
-//   5. local mode, the till's: the page is handed the bridge's origin, and
-//      with the API gone a signed-in read is answered from the bridge's cache,
-//      its age readable by the page (D-2026-10-29-05).
+//   5. local mode, the till's: the page is handed the bridge's origin, the
+//      bridge answers the page's CORS itself (the API stand-in, like a
+//      production API, allows no 127.0.0.1 origin), and with the API gone a
+//      signed-in read is answered from the bridge's cache, its age readable
+//      by the page (D-2026-10-29-05).
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -32,6 +34,26 @@ const root = path.resolve(appDir, '..', '..');
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A run's end: the shell's process gone, then its profile folder. Chromium's
+// helper processes let go of their cache files a moment after the main one
+// exits, so the folder is tried a few times, and a folder still held is left
+// in the temp folder with a note rather than failing a check that passed.
+async function stop(proc) {
+    if (proc.exitCode === null && proc.signalCode === null) {
+        const exited = new Promise((r) => proc.once('exit', r));
+        proc.kill();
+        await Promise.race([exited, wait(10000)]);
+    }
+    await wait(1000);
+}
+function removeFolder(dir) {
+    try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+    } catch (err) {
+        console.log(`  (left ${dir}: ${err.code})`);
+    }
+}
 let failures = 0;
 function check(ok, what) {
     console.log(`${ok ? '  ok  ' : '  FAIL'} ${what}`);
@@ -235,20 +257,22 @@ try {
     check(size === '1456x910', `the page is the size asked for (${size})`);
     check(out.includes(`[shell] ready ${appOrigin}/`), 'the shell says when its first app page has loaded');
 } finally {
-    child.kill();
     appServer.server.close();
     signIn.server.close();
-    await wait(1500);
-    fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await stop(child);
+    removeFolder(profileDir);
 }
 
-// 5. Local mode. An API stand-in that answers CORS as api/core does, and a
-// till page that reads through whatever origin the shell hands it.
+// 5. Local mode. An API stand-in whose CORS allows only the production
+// app's origin, as a production API's does, and a till page that reads
+// through whatever origin the shell hands it.
 {
+    const reached = [];
     const api = await serve((req, res) => {
-        const cors = { 'access-control-allow-origin': req.headers.origin ?? '*', vary: 'Origin' };
+        reached.push({ method: req.method, origin: req.headers.origin ?? null });
+        const cors = req.headers.origin === 'https://pos.rutba.io' ? { 'access-control-allow-origin': req.headers.origin, vary: 'Origin' } : {};
         if (req.method === 'OPTIONS') {
-            res.writeHead(204, { ...cors, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': req.headers['access-control-request-headers'] ?? '' });
+            res.writeHead(204, cors);
             res.end();
             return;
         }
@@ -295,33 +319,37 @@ try {
         console.log(`local mode: till ${till.origin}, API ${api.origin}, bridge :${bridgePort}`);
         const list = await until((l) => l.some((t) => t.url.startsWith(till.origin)), 30000, 'the till window opens', tillPort);
         const page = list.find((t) => t.url.startsWith(till.origin));
-        for (let i = 0; i < 40 && !said.includes('read cache on'); i += 1) await wait(250);
+        // The window can be listed before its page has run: wait for the
+        // shell's own word that the page has loaded, and for the bridge.
+        for (let i = 0; i < 120 && !(said.includes(`[shell] ready ${till.origin}/`) && said.includes('read cache on')); i += 1) await wait(250);
         check(said.includes(`bridge listening at http://127.0.0.1:${bridgePort}`) && said.includes('read cache on'), 'the bridge starts with its response cache');
         const origin = await evaluate(page, 'globalThis.__RUTBA_API_ORIGIN__');
         check(origin === `http://127.0.0.1:${bridgePort}`, `the page is handed the bridge's origin (${origin})`);
 
         const online = await evaluate(page, 'readProducts()');
         check(online?.status === 200 && !online.cache && online.body?.data?.[0]?.name === 'Green tea', `online, a signed-in read is the API's own answer (${JSON.stringify(online)})`);
+        check(reached.some((r) => r.method === 'GET') && reached.every((r) => r.method !== 'OPTIONS' && r.origin === null),
+            `the bridge answered the page's CORS, and called the API with no Origin and no preflight (${JSON.stringify(reached)})`);
 
         api.server.close();
         api.server.closeAllConnections();
-        // Past the five seconds Chromium keeps a preflight's answer, so the
-        // read below needs the bridge's kept one as well.
-        await wait(8000);
+        // Long enough that the kept copy has an age to show.
+        await wait(3000);
         const offline = await evaluate(page, 'readProducts()');
-        check(offline?.status === 200 && /^hit; stored-at=/.test(offline.cache ?? '') && Number(offline.age) >= 5 && offline.body?.data?.[0]?.price === 450,
+        check(offline?.status === 200 && /^hit; stored-at=/.test(offline.cache ?? '') && Number(offline.age) >= 2 && offline.body?.data?.[0]?.price === 450,
             `the API gone, the same read is the kept copy, its age readable (${JSON.stringify(offline)})`);
-        check(/OPTIONS +\/api\/products → 204 \([^)]*from the cache/.test(said), 'the preflight before it was answered from the cache too');
+        check(/OPTIONS +\/api\/products → 204 \([^)]*CORS answered by the bridge/.test(said), 'the preflight before it was answered by the bridge too');
         const status = await (await fetch(`http://127.0.0.1:${bridgePort}/bridge/status`)).json();
         check(status.bridge.mode === 'read-cache' && status.reachability.state === 'offline' && status.requests.servedFromCache >= 1,
             `the bridge's status says offline and served from its cache (${status.reachability.state}, ${status.requests.servedFromCache})`);
+        check(status.bridge.corsOrigins?.[0] === till.origin && status.tokens.accepted === 1,
+            `the bridge knows its page and one accepted token (${status.bridge.corsOrigins}, ${status.tokens.accepted})`);
         check(fs.existsSync(path.join(tillDir, 'bridge', 'response-cache.sqlite')), "the cache lives in the app's own profile folder");
     } finally {
-        shell.kill();
         till.server.close();
         api.server.close();
-        await wait(1500);
-        fs.rmSync(tillDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+        await stop(shell);
+        removeFolder(tillDir);
     }
     if (failures) console.log(`\nTill shell output:\n${said}`);
 }

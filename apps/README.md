@@ -99,9 +99,13 @@ till out for POS.
 The bridge keeps each read it passes in the app's profile folder
 (`bridge\response-cache.sqlite`) and answers from it while the API cannot be
 reached, each answer marked with its age
-([packages/sync](../packages/sync/README.md#reads-while-offline)). Writes
-still fail while offline; the outbox is the next phase. `RUTBA_BRIDGE_CACHE_FILE=`
-(empty) runs the bridge without it.
+([packages/sync](../packages/sync/README.md#reads-while-offline)), and only
+to a token the API has accepted. Writes still fail while offline; the outbox
+is the next phase. `RUTBA_BRIDGE_CACHE_FILE=` (empty) runs the bridge
+without it. The shell gives the bridge its page's origin, and the bridge
+answers that page's CORS itself and calls the API without `Origin`
+([the page's CORS](../packages/sync/README.md#the-pages-cors)), so no API's
+allowlist has to name a till.
 
 ## Film and check runs
 
@@ -126,10 +130,11 @@ rather than guess.
 `npm run check:window` in `rutba-desktop` is a real run in this mode against
 stand-ins on 127.0.0.1, driven over the debugging port. It checks the sign-in
 hand-back, the host lock, the AI tools and the film size, then runs the POS
-shell in local mode: the page is handed the bridge's origin, and with the API
-stand-in stopped a signed-in read, and the CORS preflight before it, are
-answered from the bridge's cache with their age (33 checks on 2026-10-29). Run it under the machine-wide Electron lock
-(`private/office-release-tools/withlock.sh`).
+shell in local mode: the page is handed the bridge's origin, the bridge
+answers the page's CORS (the API stand-in, like a production API, allows no
+127.0.0.1 origin), and with the stand-in stopped a signed-in read is answered
+from the bridge's cache with its age (35 checks on 2026-10-30). Run it under
+the machine-wide Electron lock (`private/office-release-tools/withlock.sh`).
 
 ## AI tools (MCP)
 

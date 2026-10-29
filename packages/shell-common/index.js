@@ -218,6 +218,10 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
                 // The response cache lives in this app's own profile folder
                 // (packages/sync lib/cache.js); an empty value turns it off.
                 RUTBA_BRIDGE_CACHE_FILE: env.RUTBA_BRIDGE_CACHE_FILE ?? path.join(app.getPath('userData'), 'bridge', 'response-cache.sqlite'),
+                // The one page this shell shows: the bridge answers its CORS
+                // itself and calls the API as a server would (packages/sync
+                // lib/cors.js), so no API's allowlist has to name a till.
+                RUTBA_BRIDGE_CORS_ORIGINS: origins.app,
                 // A single till never opens a port to the shop network
                 // (offline-pos-options.md section 10.3). LAN exposure is phase
                 // 4's decision, and needs this overridden deliberately.

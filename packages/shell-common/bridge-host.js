@@ -14,6 +14,8 @@ const bridge = createBridge({
     log: process.env.RUTBA_BRIDGE_LOG ?? 'summary',
     // Phase 2's response cache, in the app's profile folder (startShell sets it).
     cacheFile: process.env.RUTBA_BRIDGE_CACHE_FILE,
+    // The shell's own page, whose CORS the bridge answers itself.
+    corsOrigins: process.env.RUTBA_BRIDGE_CORS_ORIGINS,
 });
 
 await bridge.listen();

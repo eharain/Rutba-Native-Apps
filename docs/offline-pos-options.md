@@ -573,6 +573,9 @@ Guards, so the service credential is not a skeleton key:
 
 - **branch-bound** - only its registered branch's data;
 - **actor-bound** - only users whose sessions the origin saw pass through this bridge;
+  _the bridge's own half is built (2026-10-30, [`packages/sync` lib/tokens.js](../packages/sync/README.md#reads-while-offline)):
+  local answers go only to an `Authorization` the upstream answered with a 2xx and has
+  not refused with a 401 since, whatever its `exp`;_
 - **evidence-checked** - the captured JWT's signature must verify and must name the
   asserted actor, with `iat` consistent with the outage window;
 - **endpoint-scoped** - the replay surface only, not the general API.
