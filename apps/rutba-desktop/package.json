@@ -1,0 +1,21 @@
+{
+  "name": "@rutba/desktop",
+  "version": "0.2.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "The one Rutba desktop shell, compiled once per consumer app (D-2026-10-29-04): bound to its app's host, signs in through auth.rutba.io, local mode behind the sync bridge for the till.",
+  "author": "Tech Style Ltd",
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "profiles": "node --no-warnings build/make-profiles.mjs",
+    "profiles:check": "node --no-warnings build/make-profiles.mjs --check",
+    "test": "node --no-warnings --test --test-reporter=spec \"test/*.js\"",
+    "dist": "node build/dist.mjs",
+    "check:window": "node build/check-window.mjs"
+  },
+  "dependencies": {
+    "@rutba/shell-common": "*"
+  }
+}

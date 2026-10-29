@@ -1,77 +1,241 @@
-// Shared Electron shell for the Rutba desktop apps.
+// The one Rutba desktop shell (D-2026-10-29-04): the same shell, compiled once
+// per consumer app. apps/rutba-desktop names the app (its profile); everything
+// a shell does lives here.
 //
-// One shell per product (rutba-pos-desktop, rutba-mail-desktop, rutba-studio-desktop) - see the
-// 2026-08-23 amendment in docs/offline-desktop-program/README.md, which
-// superseded the one-container decision. What the shells share lives here so
-// the per-app main.js stays three lines of configuration.
+// What it keeps:
 //
-// The two rules this file exists to keep, both from the offline program:
-//
-//   - The bridge runs in a UtilityProcess, never the main process
-//     (docs/offline-pos-options.md §13.1): a crashed bridge must not take the
-//     shell down, and the main process must never block on proxy I/O.
-//   - The app loaded in the window is the *unchanged web app* pointed at the
-//     local bridge. Offline is a property of the host, not the app
-//     (docs/offline-desktop-program/README.md, the thesis).
+//   - Bound to its app's host (D-2026-10-29-06, host-guard.js). The app window
+//     only ever shows the app's own origin. Signing in, which needs the realm
+//     and auth.rutba.io, happens in a sign-in window that hands back to the
+//     app window once it reaches the app's origin again; any other address is
+//     refused in the shell and given to the person's own browser.
+//   - One app, one profile folder, one taskbar identity: an installed CRM and
+//     an installed POS never share a session, a window or a taskbar button.
+//   - Local mode (the till's own copy behind the bridge, D-2026-10-29-05): the
+//     bridge runs in a UtilityProcess, never the main process
+//     (docs/offline-pos-options.md section 13.1), and the app in the window is
+//     the unchanged web app pointed at it. Offline is a property of the host,
+//     not the app (docs/offline-desktop-program/README.md).
+//   - The switches Rutba Office's film and check tools use (display.js,
+//     --user-data-dir, --remote-debugging-port), so those tools drive this
+//     shell the way they drive Office.
 
-import { app, BrowserWindow, utilityProcess } from 'electron';
+import { app, BrowserWindow, Menu, screen, shell, utilityProcess } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isHiddenPlacement, windowBounds } from './display.js';
+import { resolveOrigins, route } from './host-guard.js';
+import { wantsLocal } from './profile.js';
+
+export { pickProfile, wantsLocal } from './profile.js';
+export { resolveOrigins, route, isLoopback, SIGN_IN_ORIGINS } from './host-guard.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const OFFLINE_PAGE = path.join(here, 'pages', 'unreachable.html');
 
 /**
- * @param {object} opts
- * @param {string} opts.name        window title, e.g. "Rutba POS"
- * @param {string} opts.appUrl      where the web app is served in dev,
- *                                  e.g. http://127.0.0.1:4002
- * @param {number} opts.bridgePort  loopback port for this shell's bridge
- * @param {string} opts.upstream    the real API origin, e.g. http://127.0.0.1:4020
+ * @param {object} profile   one entry of apps/rutba-desktop/profiles.json
+ * @param {{ argv?: string[], env?: Record<string,string|undefined> }} [from]
  */
-export function startShell({ name, appUrl, bridgePort, upstream }) {
+export function startShell(profile, { argv = process.argv, env = process.env } = {}) {
+    const local = wantsLocal(profile, { argv, env });
+    const origins = local
+        ? resolveOrigins(profile, { ...env, RUTBA_APP_URL: env.RUTBA_APP_URL || `http://127.0.0.1:${profile.local.devPort}` })
+        : resolveOrigins(profile, env);
+    const hidden = isHiddenPlacement(env);
+
+    // Before ready: the profile folder and the taskbar identity. A film or a
+    // check run names its own folder (--user-data-dir), so it never touches
+    // the person's own sign-in; otherwise the app's name makes its own folder
+    // (an installer's productName does the same).
+    const dataDir = argv.find((a) => a.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
+    if (!app.isPackaged) app.setName(profile.name);
+    if (dataDir) app.setPath('userData', path.resolve(dataDir));
+    if (process.platform === 'win32') app.setAppUserModelId(profile.appId);
+    // An off-screen window is still drawn and typed into: Chromium is told not
+    // to count it as hidden (as Office's office-shell main.js does).
+    if (hidden) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+
+    if (!app.requestSingleInstanceLock()) {
+        app.quit();
+        return;
+    }
+
+    let main = null;
+    let signIn = null;
     let bridge = null;
+    const boundsFile = () => path.join(app.getPath('userData'), 'window.json');
+
+    function savedBounds() {
+        try {
+            return JSON.parse(fs.readFileSync(boundsFile(), 'utf8'));
+        } catch {
+            return null;
+        }
+    }
+
+    function makeWindow(kind, bounds, parent) {
+        const win = new BrowserWindow({
+            ...bounds,
+            title: profile.name,
+            show: false,
+            parent,
+            autoHideMenuBar: true,
+            backgroundColor: '#ffffff',
+            webPreferences: {
+                preload: path.join(here, 'preload.cjs'),
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+                backgroundThrottling: !hidden,
+                additionalArguments: [`--rutba-app=${profile.key}`, `--rutba-window=${kind}`, `--rutba-mode=${local ? 'local' : 'online'}`],
+            },
+        });
+        win.once('ready-to-show', () => (hidden ? win.showInactive() : win.show()));
+        guard(win, kind);
+        return win;
+    }
+
+    function openOutside(url) {
+        // A window check (build/check-window.mjs) asks what would have been
+        // handed out rather than opening the person's browser.
+        if (env.RUTBA_SHELL_CHECK === '1') {
+            process.stdout.write(`[outside] ${url}\n`);
+            return;
+        }
+        shell.openExternal(url).catch(() => {});
+    }
+
+    function openSignIn(url) {
+        if (signIn && !signIn.isDestroyed()) {
+            signIn.loadURL(url);
+            if (!hidden) signIn.focus();
+            return;
+        }
+        const size = { width: 520, height: 760 };
+        const bounds = hidden
+            ? windowBounds({ env: { RUTBA_WINDOW_DISPLAY: env.RUTBA_WINDOW_DISPLAY }, displays: screen.getAllDisplays(), primary: screen.getPrimaryDisplay(), saved: size })
+            : size;
+        signIn = makeWindow('signin', bounds, hidden ? undefined : main);
+        signIn.on('closed', () => {
+            signIn = null;
+        });
+        signIn.loadURL(url);
+    }
+
+    // The sign-in window has reached the app's origin (its callback): the app
+    // window takes that address, in its own tab, where the note the app left
+    // in sessionStorage before it went to sign in is still kept.
+    function handBack(url) {
+        main?.loadURL(url);
+        if (signIn && !signIn.isDestroyed()) signIn.close();
+    }
+
+    function isOwnPage(url) {
+        return url.startsWith(pathToFileURL(OFFLINE_PAGE).href);
+    }
+
+    function guard(win, kind) {
+        const wc = win.webContents;
+        const steer = (event, legacyUrl) => {
+            const url = event?.url ?? legacyUrl;
+            if (event?.isMainFrame === false) return;
+            const where = route(url, origins);
+            if (kind === 'app' ? where === 'app' : where === 'signin') return;
+            event.preventDefault();
+            if (where === 'signin') openSignIn(url);
+            else if (where === 'app') handBack(url);
+            else if (where === 'outside') openOutside(url);
+        };
+        wc.on('will-navigate', steer);
+        wc.on('will-redirect', steer);
+        // A page that got somewhere else all the same (a navigation Electron
+        // does not ask about) is put back.
+        wc.on('did-navigate', (_e, url) => {
+            if (isOwnPage(url)) return;
+            const where = route(url, origins);
+            if (kind === 'app' && where !== 'app') win.loadURL(origins.url);
+            if (kind === 'signin' && where !== 'signin') win.close();
+        });
+        wc.setWindowOpenHandler(({ url }) => {
+            const where = route(url, origins);
+            if (where === 'app' && kind === 'app') {
+                return {
+                    action: 'allow',
+                    overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } },
+                };
+            }
+            if (where === 'app') handBack(url);
+            else if (where === 'signin') openSignIn(url);
+            else if (where === 'outside') openOutside(url);
+            return { action: 'deny' };
+        });
+        wc.on('did-create-window', (child) => guard(child, 'app'));
+        wc.on('will-attach-webview', (event) => event.preventDefault());
+        // The web app is not reachable (no connection, the host down): a page of
+        // the shell's own says so and tries again, rather than Chromium's error.
+        wc.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
+            if (!isMainFrame || code === -3 /* ABORTED: a navigation we stopped */ || kind !== 'app') return;
+            if (route(url, origins) !== 'app') return;
+            win.loadFile(OFFLINE_PAGE, { query: { url, name: profile.name } });
+        });
+    }
 
     function startBridge() {
         bridge = utilityProcess.fork(path.join(here, 'bridge-host.js'), [], {
-            serviceName: `rutba-bridge:${bridgePort}`,
+            serviceName: `rutba-bridge:${profile.key}`,
             env: {
                 ...process.env,
-                RUTBA_BRIDGE_UPSTREAM: upstream,
-                RUTBA_BRIDGE_PORT: String(bridgePort),
+                RUTBA_BRIDGE_UPSTREAM: env.RUTBA_BRIDGE_UPSTREAM ?? profile.local.upstream,
+                RUTBA_BRIDGE_PORT: String(env.RUTBA_BRIDGE_PORT ?? profile.local.bridgePort),
                 // A single till never opens a port to the shop network
-                // (offline-pos-options.md §10.3). LAN exposure is phase 4's
-                // decision, and needs this overridden deliberately.
-                RUTBA_BRIDGE_HOST: process.env.RUTBA_BRIDGE_HOST ?? '127.0.0.1',
+                // (offline-pos-options.md section 10.3). LAN exposure is phase
+                // 4's decision, and needs this overridden deliberately.
+                RUTBA_BRIDGE_HOST: env.RUTBA_BRIDGE_HOST ?? '127.0.0.1',
             },
             stdio: 'pipe',
         });
         bridge.stdout?.on('data', (d) => process.stdout.write(`[bridge] ${d}`));
         bridge.stderr?.on('data', (d) => process.stderr.write(`[bridge] ${d}`));
-        bridge.on('exit', (code, signal) => {
-            process.stderr.write(`[bridge] exited code=${code} signal=${signal}\n`);
+        bridge.on('exit', (code) => {
+            process.stderr.write(`[bridge] exited code=${code}\n`);
             bridge = null;
-            // Debounced respawn and a user-visible "offline core stopped"
-            // state are shell-chrome work - 02-desktop-shell.md.
         });
     }
 
-    async function createWindow() {
-        const win = new BrowserWindow({
-            width: 1440,
-            height: 900,
-            title: name,
-            webPreferences: {
-                preload: path.join(here, 'preload.cjs'),
-                contextIsolation: true,
-                nodeIntegration: false,
-            },
+    function createMain() {
+        const bounds = windowBounds({ env, displays: screen.getAllDisplays(), primary: screen.getPrimaryDisplay(), saved: savedBounds() });
+        main = makeWindow('app', { ...bounds, minWidth: 800, minHeight: 560 }, undefined);
+        main.on('close', () => {
+            if (hidden || env.RUTBA_WINDOW_SIZE) return;
+            try {
+                fs.writeFileSync(boundsFile(), JSON.stringify(main.getNormalBounds()));
+            } catch {
+                /* the next start uses the default size */
+            }
         });
-        await win.loadURL(appUrl);
+        main.on('closed', () => {
+            main = null;
+        });
+        main.loadURL(origins.url);
     }
+
+    app.on('second-instance', () => {
+        if (!main) return;
+        if (main.isMinimized()) main.restore();
+        main.focus();
+    });
 
     app.whenReady().then(() => {
-        startBridge();
-        createWindow();
+        // No menu of Chromium's own: a View menu would offer DevTools and an
+        // address the guard never sees. Reload and zoom stay on the keyboard.
+        Menu.setApplicationMenu(Menu.buildFromTemplate([
+            { label: profile.name, submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'quit' }] },
+            { role: 'editMenu' },
+        ]));
+        if (local) startBridge();
+        createMain();
     });
 
     app.on('window-all-closed', () => {
@@ -82,4 +246,6 @@ export function startShell({ name, appUrl, bridgePort, upstream }) {
         bridge?.kill();
         bridge = null;
     });
+
+    return { origins, local };
 }

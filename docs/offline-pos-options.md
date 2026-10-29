@@ -9,6 +9,15 @@
 
 _For roadmap [0.3 - Offline-first POS hardening](../../consumer/docs/todo/ROADMAP.md)._
 
+> ## Amendment - 2026-10-29
+>
+> The three shells below are gone. The owner, 2026-10-29: "we should rather
+> have a same shell compiled for different consumer apps" (D-2026-10-29-04 in
+> `specs/DECISIONS.md`). One shell, `apps/rutba-desktop`, is built once per
+> consumer app and bound to that app's host (D-2026-10-29-06); the till's
+> offline mode is built in the same programme (D-2026-10-29-05). See
+> [`apps/README.md`](../apps/README.md).
+>
 > ## Amendment - 2026-08-23
 >
 > This document, the offline-desktop program, and `packages/sync` moved from the

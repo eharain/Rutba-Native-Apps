@@ -140,7 +140,7 @@ Recorded here so no document below reopens them.
 
 | # | Decision | Where it was taken |
 |---|---|---|
-| 1 | ~~**One "Rutba Desktop" container hosting many apps**~~ **Superseded 2026-08-23: one Electron shell per product** (`apps/rutba-pos-desktop`, `apps/rutba-mail-desktop`, `apps/rutba-studio-desktop`) over a shared `@rutba/shell-common`. Each product ships its own installer; the bridge, replica and session stay per-shell. | This program; superseded at the move to native-apps |
+| 1 | ~~**One "Rutba Desktop" container hosting many apps**~~ ~~Superseded 2026-08-23: one Electron shell per product (`apps/rutba-pos-desktop`, `apps/rutba-mail-desktop`, `apps/rutba-studio-desktop`) over a shared `@rutba/shell-common`.~~ **Superseded 2026-10-29 (D-2026-10-29-04 in specs/DECISIONS.md): one shell, compiled once per consumer app** (`apps/rutba-desktop`, a generated profile per app). Each app ships its own installer with its own identity, bound to its own host (D-2026-10-29-06); the bridge, replica and session stay per app. | This program; amended at the move to native-apps; amended by the owner on 2026-10-29 |
 | 2 | **The desktop IS the launcher.** Reuse `getAppCatalogGroups` / `rankByUsage` / `appUsage.js` from `pos-shared`; the app list comes from the server-owned catalogue. | [admin-console 01](../../../consumer/docs/todo/admin-console-program/01-app-catalogue-entitlements.md) |
 | 3 | **v1 bundles POS, Mail and Studio only.** | [offline-pos-options §12](../offline-pos-options.md#12-amendment-2026-08-13--one-engine-three-apps) |
 | 4 | **The Electron main process hosts the bridge** - no separate Windows service. _(Superseded 2026-08-17: the bridge runs in a `UtilityProcess` inside the Electron app, not the main process - [§13.1](../offline-pos-options.md#131-the-engine-runs-in-a-utilityprocess-not-the-main-process); the installer/lifecycle argument stands.)_ | [offline-pos-options §11](../offline-pos-options.md#11-amendment-2026-08-13--electron-hosts-the-bridge) |
@@ -160,11 +160,14 @@ explicitly out of scope for now. The four-layer model in
    code is the wrong change, and the reviewer should say so rather than
    negotiating it. The correct homes for that branch are the bridge and the
    descriptor.
-2. **One container, not one installer per product.** The tradeoff is real and
-   accepted: app release cadence couples to desktop releases
-   ([02 §Updates](02-desktop-shell.md#updates)). What it buys - one signed
-   artifact, one updater, one bridge, one replica, one session - is worth more
-   than independent cadence for three apps that ship from one monorepo anyway.
+2. ~~**One container, not one installer per product.**~~ **Superseded
+   2026-10-29 (D-2026-10-29-04): one shell, one installer per app.** The
+   shell is one codebase, so a fix reaches every app at once, and each app's
+   installer carries that code with its own identity, profile and host. The
+   cost this rule accepted, app release cadence coupled to desktop releases
+   ([02 Updates](02-desktop-shell.md#updates)), mostly goes: an online app
+   loads its web app from its host, so the web app ships on its own schedule;
+   only a local-mode app (the till) carries a copy of its app.
 3. **No second implementation of the domain.** Local reads are `services/core`
    answering the app's real routes against SQLite. A hand-written local query
    that duplicates a core service is a defect, not an optimization.

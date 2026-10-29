@@ -3,13 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "license": "UNLICENSED",
-  "description": "Shared Electron shell machinery for the Rutba desktop apps: BrowserWindow lifecycle plus the sync bridge hosted in a UtilityProcess (docs/offline-pos-options.md §13.1).",
+  "description": "The one Rutba desktop shell's machinery (D-2026-10-29-04): the window bound to its app's host (D-2026-10-29-06), the sign-in window, film and check switches, and the sync bridge hosted in a UtilityProcess for local mode (docs/offline-pos-options.md section 13.1).",
   "type": "module",
   "main": "./index.js",
   "exports": {
-    ".": "./index.js"
+    ".": "./index.js",
+    "./host-guard": "./host-guard.js",
+    "./display": "./display.js",
+    "./profile": "./profile.js"
   },
   "dependencies": {
     "@rutba/sync": "*"
+  },
+  "scripts": {
+    "test": "node --test --test-reporter=spec \"test/*.js\""
   }
 }

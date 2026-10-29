@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src http: https:">
+<title>Not reachable</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d2330; --muted: #5b6475; --bg: #ffffff; --accent: #0b6bcb; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e8ebf1; --muted: #a3abba; --bg: #16191f; --accent: #5aa7f0; } }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; place-items: center; background: var(--bg); color: var(--fg); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 460px; padding: 24px; text-align: center; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 8px; }
+  p { color: var(--muted); margin: 0 0 20px; }
+  button { font: inherit; padding: 8px 20px; border-radius: 6px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  small { display: block; margin-top: 16px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Can't reach the app</h1>
+  <p>Check this computer's connection. The page opens again by itself once the app answers.</p>
+  <button id="retry" type="button">Try again</button>
+  <small id="where"></small>
+</main>
+<script>
+  // Shown by the shell when the app's own page does not load (index.js,
+  // did-fail-load). The address is the app's own; going there is the only
+  // navigation this page makes, and the shell's guard allows nothing else.
+  const q = new URLSearchParams(location.search);
+  const url = q.get('url') || '';
+  const name = q.get('name');
+  if (name) document.getElementById('title').textContent = `Can't reach ${name}`;
+  document.getElementById('where').textContent = url;
+  const go = () => { if (/^https?:\/\//.test(url)) location.href = url; };
+  document.getElementById('retry').addEventListener('click', go);
+  window.addEventListener('online', go);
+  setInterval(() => { if (navigator.onLine) fetch(url, { mode: 'no-cors', cache: 'no-store' }).then(go, () => {}); }, 15000);
+</script>
+</body>
+</html>

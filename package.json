@@ -3,19 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "license": "UNLICENSED",
-  "description": "Native desktop apps for the Rutba estate: one Electron shell per product (POS, Mail, Studio), the offline sync framework (@rutba/sync), and the offline/desktop program documentation.",
+  "description": "Native desktop apps for the Rutba estate: one Electron shell compiled once per consumer app (apps/rutba-desktop), the offline sync framework (@rutba/sync), and the offline/desktop program documentation.",
   "workspaces": [
     "packages/*",
     "apps/*"
   ],
   "scripts": {
     "prepare": "git config core.hooksPath .githooks",
-    "test": "npm test --workspace=@rutba/sync"
+    "test": "npm test --workspace=@rutba/sync && npm test --workspace=@rutba/shell-common && npm test --workspace=@rutba/desktop",
+    "dist": "npm run dist --workspace=@rutba/desktop --"
   },
   "engines": {
     "node": ">=18"
   },
   "devDependencies": {
-    "electron": "^44.7.2"
+    "electron": "^44.7.2",
+    "electron-builder": "^26.18.0"
   }
 }

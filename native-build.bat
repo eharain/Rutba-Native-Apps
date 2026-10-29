@@ -30,10 +30,9 @@ if not exist node_modules\electron\dist\electron.exe (
     goto :binary
 )
 echo.
-echo  Electron already installed. Shells:
-echo    apps\rutba-pos-desktop\run.bat     (POS,    app :4002, bridge :4030)
-echo    apps\rutba-mail-desktop\run.bat    (Mail,   app :4021, bridge :4031)
-echo    apps\rutba-studio-desktop\run.bat  (Studio, app :4231, bridge :4032)
+echo  Electron already installed. Run the shell as any app in apps\rutba-desktop\profiles.json:
+echo    apps\rutba-desktop\run.bat crm          - CRM against crm.rutba.io
+echo    apps\rutba-desktop\run.bat pos local    - the till: app :4002 behind bridge :4030
 exit /b 0
 
 :electron
@@ -55,5 +54,5 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
-echo  Electron installed. Run a shell, e.g.: apps\rutba-pos-desktop\run.bat
+echo  Electron installed. Run the shell, e.g.: apps\rutba-desktop\run.bat crm
 exit /b 0

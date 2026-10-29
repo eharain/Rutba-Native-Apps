@@ -1,64 +1,125 @@
-# Desktop shells
+# The desktop shell
 
-One Electron shell per product, each a thin `main.js` over
-[`@rutba/shell-common`](../packages/shell-common/index.js) (window lifecycle +
-the sync bridge in a UtilityProcess). The shells load the **unchanged web
-apps** from the consumer workspace - offline is a property of the host, not
-the app.
+One Electron shell, compiled once per consumer app (D-2026-10-29-04 in
+`specs/DECISIONS.md`). It replaced three shell folders (`rutba-pos-desktop`,
+`rutba-mail-desktop` and `rutba-studio-desktop`), which held the same code with
+a different name and port each. Now there is one app,
+[`rutba-desktop`](rutba-desktop/main.js), over
+[`@rutba/shell-common`](../packages/shell-common/index.js), and one profile per
+consumer app in [`rutba-desktop/profiles.json`](rutba-desktop/profiles.json).
 
-| Shell | Web app (consumer/) | App dev port | Bridge port |
-|---|---|---|---|
-| `rutba-pos-desktop` | `sales/apps/pos` | 4002 | 4030 |
-| `rutba-mail-desktop` | `content/apps/mail` | 4021 | 4031 |
-| `rutba-studio-desktop` | `studio/apps/studio` | 4231 | 4032 |
+The profiles are generated, never edited. `npm run profiles` in
+`rutba-desktop` (or `node --no-warnings build/make-profiles.mjs`) reads the
+three places consumer already keeps these facts:
 
-Ports 4030-4032 are this repo's own band - deliberately outside the app ports
-registered in `consumer/config/apps.manifest.json` and listed by
-`consumer/devkit/scripts/rutba_apps.sh`, because the bridges are never deployed
-services, same rule as the bridge's own README. (Those app ports are not one
-contiguous run: the consumer line sits in 4000-4023 and the standalone products have
-bands of their own, which is where Studio's 4231 comes from.)
+| Fact | From |
+|---|---|
+| key, dev port, workspace | `consumer/config/apps.manifest.json` |
+| production host | the SUITE table in `consumer/infra/deploy/rutba-io/fleet/run-fleet.sh` |
+| name, description, group | `APP_META` in `consumer/packages/ui/lib/roles.js` |
 
-**`rutba-studio-desktop` pointed at `content/apps/social` (:4011) until
-2026-09-01.** That was the video tooling inside Rutba Social - a feature of a
-different product (`erp.social`), not the product this shell is named for.
-Rutba Studio became an application of its own during the August 2026
-extraction: manifest key `studio`, unit `rutba_studio`, port 4231, entitled by
-`social.studio`, with its own editors, libraries and deck designer. The shell
-now loads it. `RUTBA_STUDIO_URL` still overrides the default, so the old
-surface is one environment variable away for anyone who wants it.
+Every SUITE app with a host of its own gets a profile: 44 apps on 2026-10-29.
+The storefront (each tenant's own domain) and the realm (a sign-in host, not an
+app) do not. The test suite fails while `profiles.json` differs from what
+consumer's records say, whenever a consumer checkout sits beside this repo.
 
-The social video studio is not orphaned by this - it is still a shipping page
-of a shipping app, and `consumer/studio/EXTRACTION.md` records it as the thing
-being ported *into* Studio rather than the other way round. What it does not
-have is a desktop product of its own, and it never had one under this name.
+## What one installed app is
 
-## Dev loop
+Each installer is the same code with one app's identity:
 
-One click per shell:
+- its own appId (`io.rutba.desktop.<key>`), name ("Rutba CRM"), program folder,
+  profile folder and taskbar button, so an installed CRM and an installed POS
+  never share a session or a window;
+- its packaged `package.json` names the app (`rutbaApp`), so an installed shell
+  is that one app for good, whatever it is started with.
+
+## Bound to its own host
+
+Owner, 2026-10-29 (D-2026-10-29-06): "the shell should bound to one domain ,
+sub domain only and not switch to new even if user tries to lead to other."
+[`host-guard.js`](../packages/shell-common/host-guard.js) decides every
+top-level navigation, redirect and new window:
+
+| Address | What happens |
+|---|---|
+| the app's own origin (`https://crm.rutba.io`) | the app window goes there |
+| a sign-in host (`auth.rutba.io`, the realm `auth.consumers.rutba.io`) | a sign-in window opens instead; when sign-in reaches the app's origin again (its `/auth/callback`), the app window takes that address and the sign-in window closes |
+| any other web or mail address, another rutba.io subdomain included | refused in the shell, given to the person's own browser or mail program |
+| `file:`, `javascript:`, `data:`, other schemes | nothing |
+
+The sign-in window and the hand back are session-proposed in
+D-2026-10-29-06. The app window keeps its own tab while sign-in happens
+elsewhere, so the note an app leaves in `sessionStorage` before it goes to
+sign in (`markTripPending` in consumer `packages/ui`) is still there when
+the callback arrives. Frames inside a page, such as the realm's silent
+sign-in check, are not navigation of the window and are left alone. The
+shell has no Chromium menu: no DevTools, and no address bar the guard never
+sees.
+
+`RUTBA_APP_URL` points a shell at a dev server or a film tenant, but only at
+an address on this computer (`localhost`, `127.0.0.1` or `[::1]`). A shipped
+shell cannot be pointed at somebody else's site. A shell moved that way signs
+in on this computer only: on the pages named in `RUTBA_SIGNIN_URLS`, or, with
+none named, on any other loopback origin (a dev realm on :4003).
+
+## Running it
 
 ```bat
-rutba-pos-desktop\run.bat     :: web app :4002 + bridge :4030 + window
-rutba-mail-desktop\run.bat    :: web app :4021 + bridge :4031 + window
-rutba-studio-desktop\run.bat  :: web app :4231 + bridge :4032 + window
+rutba-desktop\run.bat crm          :: CRM against crm.rutba.io
+rutba-desktop\run.bat pos local    :: the till's local mode: its dev server :4002 behind the bridge :4030
 ```
 
-`run.bat` (via [`scripts\run-shell.bat`](scripts/run-shell.bat)) starts the web
-app on its dev port with `NEXT_PUBLIC_API_URL` pointed at the shell's own bridge,
-then starts Electron. If the app is already listening, it is reused as-is.
+From anywhere in the estate: `native-apps crm`, `native-apps pos local`.
 
-Prerequisites, once each: the consumer API up (`api/core` on :4020 -
-`consumer\devkit\dev-start-core.bat` covers it), and Electron installed -
-[`..\native-build.bat`](../native-build.bat) does both the workspace install and
-the (first-run) Electron install.
+Without the batch file, from `rutba-desktop`:
 
-Requires Electron >= 28 (ESM main-process entry).
+```bat
+npx electron . --app=crm
+npx electron . --app=pos --local
+set RUTBA_APP_URL=http://localhost:4005&& npx electron . --app=crm
+```
 
-## Not built yet
+Local mode starts the web app's dev server, with `NEXT_PUBLIC_API_URL` pointed
+at the shell's bridge, unless something already listens on its port. The
+consumer API (`api/core` on :4020) must be up:
+`consumer\devkit\dev-start-core.bat`. Electron is installed once at the repo
+root by [`..\native-build.bat`](../native-build.bat).
 
-The shells today are window + pass-through bridge. The offline behaviour is
-bridge phases 2-4 (response cache, SQLite replica via services/core, durable
-outbox/replayer) - designed in `../docs/offline-pos-options.md` §10, with the
-engine half already shipped in `../packages/sync`. Shell chrome (connectivity
-indicator, outbox queue screen, per `02-desktop-shell.md`) and packaging
-(installer, updater) are also open.
+Only apps with a `local` entry in their profile have a local mode: `pos`,
+`mail` and `studio`. Those are the three whose shells had one, with bridge ports
+4030-4032, this repo's own band (outside every app port in consumer's manifest,
+because a bridge is never a deployed service). D-2026-10-29-05 builds the offline
+till out for POS.
+
+## Film and check runs
+
+Rutba Office's film and check tools drive a window with the same switches,
+and this shell takes them all, so those tools drive it unchanged:
+
+| Switch | Effect |
+|---|---|
+| `RUTBA_WINDOW_SIZE=1456x910` | the window's size, whatever was saved |
+| `RUTBA_WINDOW_DISPLAY=offscreen` | to the right of every display, still drawn and typed into (Chromium's occlusion check is off, background throttling too) |
+| `RUTBA_WINDOW_DISPLAY=above` / `secondary` | above the primary display / centred on the largest other one |
+| `--user-data-dir=<dir>` | a profile folder of the run's own, never the person's sign-in |
+| `--remote-debugging-port=<port>` | Chromium's own: the app window and the sign-in window are both targets, so sign-in can be done off camera |
+| `RUTBA_APP_URL=http://localhost:<port>` | a local film tenant (this computer only, as above) |
+
+The sign-in window follows the placement too, so in an off-screen run it is
+off screen as well.
+
+## Installers
+
+```bat
+npm run dist -- crm            :: from the repo root: dist\crm\ in apps\rutba-desktop
+npm run dist -- crm books pos  :: several
+npm run dist -- --all          :: every app in profiles.json
+npm run dist -- crm --dir      :: unpacked only, a quick check
+```
+
+[`build/dist.mjs`](rutba-desktop/build/dist.mjs) stages each app (main.js,
+profiles.json, a package.json with that app's identity, and the two workspace
+packages copied in as real folders), then runs electron-builder with that
+app's appId and name. The icon is the Rutba mark (management
+`portal/apps/web/public/brand/icon-512.png`) for every app until apps have
+icons of their own. Nothing is signed yet, and there is no updater.
