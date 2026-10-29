@@ -96,6 +96,7 @@ npm test
 
 ## License
 
-Dual-licensed under the GNU AGPL v3.0 (see [LICENSE](LICENSE)) and a
-separate commercial license — see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
-Copyright (C) 2026 Tech Style Ltd — https://tech-style.co
+Proprietary. Copyright (C) 2026 Tech Style Ltd (Company No. 11101491), all
+rights reserved; see [LICENSE](LICENSE). This repository does not accept
+outside contributions. Copies published before 29 October 2026 keep the AGPL
+they were published under.
