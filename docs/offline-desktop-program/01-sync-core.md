@@ -49,8 +49,11 @@ shippable on its own ([§10.2 phase 1](../offline-pos-options.md#102-phases)).
 
 - [ ] Pass-through fidelity test: replay a recorded session of real POS traffic
       through the proxy and diff every response against direct-to-upstream.
-- [ ] Reachability is a debounced state, not a per-request coin flip. Flapping
+- [x] Reachability is a debounced state, not a per-request coin flip. Flapping
       between proxy and local mid-transaction is worse than either mode.
+      _Built 2026-10-29: [`lib/reachability.js`](../../packages/sync/lib/reachability.js),
+      offline after two network failures in a row, online at the first answer
+      of any status, with the bridge probing every 3 s while offline._
 
 ### 2. Response cache - L1
 
@@ -63,12 +66,19 @@ viewed. It is useless for exactly one thing: **a search box**, where the user
 types a query nobody has typed before. That single gap is what layer 2 exists for,
 and keeping it a special case is what keeps the transfer cost small.
 
-- [ ] Key normalization: `qs.stringify` ordering must not produce two keys for
+- [x] Key normalization: `qs.stringify` ordering must not produce two keys for
       one logical request. `api.js` builds query strings via `querify()`
       ([`lib/api.js:544`](../../../consumer/packages/api-client/lib/api.js)) - normalize
       against that, not against the raw URL string.
-- [ ] Every cached response carries its age, and the age is reachable by the
+      _Built 2026-10-29: [`lib/cache.js`](../../packages/sync/lib/cache.js) keys on
+      the decoded query with its keys in order (repeated keys keep theirs), so
+      `qs`'s brackets plain or encoded are one key; the key is also bound to the
+      caller's `Authorization`, `Cookie`, `Origin` and `Accept-Encoding`._
+- [x] Every cached response carries its age, and the age is reachable by the
       shell. A stale price shown without a timestamp is a support call.
+      _Built 2026-10-29: `Age` and `X-Rutba-Bridge-Cache` on every kept answer,
+      exposed across origins, and the cache's oldest and newest entries and the
+      last answer given from it in `/bridge/status`._
 
 ### 3. Replicator
 

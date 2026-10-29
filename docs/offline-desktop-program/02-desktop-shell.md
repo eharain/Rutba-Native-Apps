@@ -150,15 +150,26 @@ Verified, and narrower than it is usually described:
 **Take B.** It needs two runtime sources, because two different processes read
 the origin and only one of them is a browser:
 
-- [ ] **Renderer**: the resolver checks a global (e.g. `globalThis.__RUTBA_API_ORIGIN__`)
+- [x] **Renderer**: the resolver checks a global (e.g. `globalThis.__RUTBA_API_ORIGIN__`)
       before `process.env.NEXT_PUBLIC_API_URL`. Electron preload scripts run
       before page scripts, and `contextBridge.exposeInMainWorld` reaches the main
       world under `contextIsolation: true` - so the value is present by the time
       the app bundle evaluates. **Ordering is the whole trick**; a global set
       after `api.js` imports is a global set too late.
-- [ ] **Per-app Next server** (SSR and `pages/api` routes): a **non-`NEXT_PUBLIC_`**
+- [x] **Per-app Next server** (SSR and `pages/api` routes): a **non-`NEXT_PUBLIC_`**
       env var - Next does not inline those, so the child process reads it at
       runtime. The shell sets it when it spawns each server.
+
+      _Done 2026-10-29. Consumer `ca95a78d` (D-2026-10-29-07): the browser reads
+      `globalThis.__RUTBA_API_ORIGIN__`, a server `RUTBA_API_ORIGIN`, both
+      exported from `api-url-resolver.js` (`RUNTIME_API_ORIGIN_GLOBAL`,
+      `RUNTIME_API_ORIGIN_ENV`). The value is an **origin**
+      (`http://127.0.0.1:4030`) and the configured `/api` is added after it; a
+      value that is not a plain http(s) URL is ignored with a warning. Order:
+      runtime origin, then `RUTBA_SSR_API_URL`, then the baked URL. Here, the
+      shell's preload sets the global for the app window in local mode
+      (`--rutba-api-origin`), and `run.bat` sets `RUTBA_API_ORIGIN` for the web
+      app's server it starts._
 - [ ] Preserve today's behaviour exactly when neither source is present. Every
       non-desktop build must be byte-identical, and the golden case to test is
       the production storefront split (`rutba.pk` page → `api.rutba.pk` API) that
@@ -173,8 +184,12 @@ the origin and only one of them is a browser:
       (behind an `API_URL` override). The social app's own
       [`media-proxy.js`](../../../consumer/content/apps/social/pages/api/media-proxy.js)
       has the same two reads and is no longer in the set.
-- [ ] Decide whether `IMAGE_URL` follows the bridge or stays pointed at the media
-      file server. Media is large and immutable; routing it through the bridge
+- [x] Decide whether `IMAGE_URL` follows the bridge or stays pointed at the media
+      file server. _Decided in consumer `ca95a78d`: it follows the runtime
+      origin, because in the shell the page's own origin is the local Next
+      server, which serves no `/uploads`. The bridge passes `/uploads/*` through
+      and its response cache keeps them for offline; the till's web app runs
+      with `RUTBA_IMAGES_UNOPTIMIZED=1` so `next/image` takes a 127.0.0.1 host._ Media is large and immutable; routing it through the bridge
       buys little and costs throughput. Deriving it from `API_URL` (line 24,
       `.replace(/\/api$/, '')`) means the decision is made for you unless it is
       made deliberately.

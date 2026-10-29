@@ -40,13 +40,20 @@ if "%APP_PORT%"=="" (
     echo  %APP% has no local mode in profiles.json.
     exit /b 1
 )
-set "BRIDGE_API=http://127.0.0.1:%BRIDGE_PORT%/api"
+REM The web app's server reads the bridge's origin at runtime (RUTBA_API_ORIGIN,
+REM consumer api-url-resolver.js); the page gets the same origin from the
+REM shell's preload, so both render the same image addresses. next/image would
+REM refuse a 127.0.0.1 image host, hence RUTBA_IMAGES_UNOPTIMIZED, as the
+REM production image already sets. NEXT_PUBLIC_API_URL is for a consumer
+REM checkout older than the runtime origin.
+set "BRIDGE_ORIGIN=http://127.0.0.1:%BRIDGE_PORT%"
+set "BRIDGE_API=%BRIDGE_ORIGIN%/api"
 netstat -ano | findstr ":%APP_PORT% " | findstr LISTENING >nul 2>&1
 if %errorlevel%==0 (
     echo  web app already listening on :%APP_PORT% - reusing it
 ) else (
     echo  starting %APP_DIR% on :%APP_PORT%, its API the bridge %BRIDGE_API% ...
-    start "%APP% web" /min cmd /c "cd /d "%CONSUMER%" && set NEXT_PUBLIC_API_URL=%BRIDGE_API%&& npm run start --prefix %APP_DIR%"
+    start "%APP% web" /min cmd /c "cd /d "%CONSUMER%" && set RUTBA_API_ORIGIN=%BRIDGE_ORIGIN%&& set RUTBA_IMAGES_UNOPTIMIZED=1&& set NEXT_PUBLIC_API_URL=%BRIDGE_API%&& npm run start --prefix %APP_DIR%"
 )
 cd /d "%HERE%"
 "%ROOT%\node_modules\.bin\electron.cmd" . --app=%APP% --local

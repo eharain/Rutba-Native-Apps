@@ -18,3 +18,11 @@ contextBridge.exposeInMainWorld('rutbaShell', {
     app: arg('rutba-app'),
     mode: arg('rutba-mode'),
 });
+
+// Local mode: the bridge's origin (http://127.0.0.1:<port>), for the app's
+// API resolver to prefer over the address baked into its build (consumer
+// api-url-resolver.js, RUNTIME_API_ORIGIN_GLOBAL). A preload runs before the
+// page's scripts, and the resolver fixes its base when api.js is imported,
+// so set here it is in time; set any later it would not be.
+const apiOrigin = arg('rutba-api-origin');
+if (apiOrigin) contextBridge.exposeInMainWorld('__RUTBA_API_ORIGIN__', apiOrigin);

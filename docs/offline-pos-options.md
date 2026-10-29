@@ -474,6 +474,12 @@ _Amended 2026-08-13 ([§11.1](#111-what-this-replaces-in-10)): phases 0-3 stand 
 written. Phase 4's packaging line - "Windows service via nssm or node-windows" - is
 replaced by the Electron installer._
 
+_2026-10-29 (D-2026-10-29-05, -07): phase 0 is done (consumer `fca06ae4`). Phase 2
+has begun with what needs nothing from the server: the bridge's response cache
+(layer 1 of §4) and its debounced online/offline state, in
+[`packages/sync`](../packages/sync/README.md#reads-while-offline). The replicator
+and local reads wait for consumer's SQLite driver and delta feed._
+
 ### 10.2a Discovery and attachment
 
 How a till finds its bridge. Two candidate mechanisms were considered - a client-side

@@ -12,10 +12,12 @@ const bridge = createBridge({
     port: Number(process.env.RUTBA_BRIDGE_PORT ?? 4030),
     host: process.env.RUTBA_BRIDGE_HOST ?? '127.0.0.1',
     log: process.env.RUTBA_BRIDGE_LOG ?? 'summary',
+    // Phase 2's response cache, in the app's profile folder (startShell sets it).
+    cacheFile: process.env.RUTBA_BRIDGE_CACHE_FILE,
 });
 
 await bridge.listen();
-console.log(`bridge listening at ${bridge.url}, upstream ${process.env.RUTBA_BRIDGE_UPSTREAM}`);
+console.log(`bridge listening at ${bridge.url}, upstream ${process.env.RUTBA_BRIDGE_UPSTREAM}, ${bridge.config.cacheFile ? 'read cache on' : 'no cache'}`);
 
-// The bridge's later phases (replica + outbox) are wired in here as they land:
+// The bridge's later phases (replica, outbox) are wired in here as they land:
 // this process is where services/core-on-SQLite will run too (01-sync-core.md).

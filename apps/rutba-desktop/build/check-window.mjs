@@ -13,7 +13,11 @@
 //      its own tab (the sessionStorage note the app left is still there);
 //   2. the app window refuses another host, a look-alike and file:, and hands
 //      web addresses to the person's browser instead (D-2026-10-29-06);
-//   3. the window has the size it was asked for.
+//   3. the window has the size it was asked for;
+//   4. the AI tools act in the signed-in window;
+//   5. local mode, the till's: the page is handed the bridge's origin, and
+//      with the API gone a signed-in read is answered from the bridge's cache,
+//      its age readable by the page (D-2026-10-29-05).
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -124,29 +128,29 @@ let out = '';
 child.stdout.on('data', (d) => { out += d; });
 child.stderr.on('data', (d) => { out += d; });
 
-async function targets() {
+async function targets(on = port) {
     try {
-        return (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter((t) => t.type === 'page');
+        return (await (await fetch(`http://127.0.0.1:${on}/json/list`)).json()).filter((t) => t.type === 'page');
     } catch {
         return [];
     }
 }
 
-async function until(test, ms, what) {
+async function until(test, ms, what, on = port) {
     const end = Date.now() + ms;
     while (Date.now() < end) {
-        const list = await targets();
+        const list = await targets(on);
         if (test(list)) return list;
         await wait(250);
     }
     check(false, `${what} (timed out)`);
-    return targets();
+    return targets(on);
 }
 
 function evaluate(target, expression) {
     return new Promise((resolve, reject) => {
         const ws = new WebSocket(target.webSocketDebuggerUrl);
-        ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+        ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }));
         ws.onmessage = (m) => {
             const msg = JSON.parse(m.data);
             if (msg.id === 1) {
@@ -236,6 +240,90 @@ try {
     signIn.server.close();
     await wait(1500);
     fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+}
+
+// 5. Local mode. An API stand-in that answers CORS as api/core does, and a
+// till page that reads through whatever origin the shell hands it.
+{
+    const api = await serve((req, res) => {
+        const cors = { 'access-control-allow-origin': req.headers.origin ?? '*', vary: 'Origin' };
+        if (req.method === 'OPTIONS') {
+            res.writeHead(204, { ...cors, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': req.headers['access-control-request-headers'] ?? '' });
+            res.end();
+            return;
+        }
+        res.writeHead(req.method === 'HEAD' ? 404 : 200, { ...cors, 'content-type': 'application/json' });
+        res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ data: [{ name: 'Green tea', price: 450 }] }));
+    });
+    const till = await serve((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(html(`<h1>Till</h1><script>
+          window.readProducts = async () => {
+            try {
+              const r = await fetch(globalThis.__RUTBA_API_ORIGIN__ + '/api/products', { headers: { Authorization: 'Bearer till-check' } });
+              return { status: r.status, cache: r.headers.get('X-Rutba-Bridge-Cache'), age: r.headers.get('Age'), body: await r.json() };
+            } catch (e) {
+              return { error: String(e) };
+            }
+          };
+        </script>`));
+    });
+    const bridgePort = await new Promise((resolve) => {
+        const probe = http.createServer().listen(0, '127.0.0.1', () => {
+            const { port: free } = probe.address();
+            probe.close(() => resolve(free));
+        });
+    });
+    const tillDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rutba-shell-check-till-'));
+    const tillPort = port + 1;
+    let said = '';
+    const shell = spawn(electron, [appDir, '--app=pos', '--local', `--user-data-dir=${tillDir}`, `--remote-debugging-port=${tillPort}`], {
+        env: {
+            ...process.env,
+            RUTBA_APP_URL: till.origin,
+            RUTBA_BRIDGE_PORT: String(bridgePort),
+            RUTBA_BRIDGE_UPSTREAM: api.origin,
+            RUTBA_WINDOW_DISPLAY: 'offscreen',
+            RUTBA_SHELL_CHECK: '1',
+            ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    shell.stdout.on('data', (d) => { said += d; });
+    shell.stderr.on('data', (d) => { said += d; });
+    try {
+        console.log(`local mode: till ${till.origin}, API ${api.origin}, bridge :${bridgePort}`);
+        const list = await until((l) => l.some((t) => t.url.startsWith(till.origin)), 30000, 'the till window opens', tillPort);
+        const page = list.find((t) => t.url.startsWith(till.origin));
+        for (let i = 0; i < 40 && !said.includes('read cache on'); i += 1) await wait(250);
+        check(said.includes(`bridge listening at http://127.0.0.1:${bridgePort}`) && said.includes('read cache on'), 'the bridge starts with its response cache');
+        const origin = await evaluate(page, 'globalThis.__RUTBA_API_ORIGIN__');
+        check(origin === `http://127.0.0.1:${bridgePort}`, `the page is handed the bridge's origin (${origin})`);
+
+        const online = await evaluate(page, 'readProducts()');
+        check(online?.status === 200 && !online.cache && online.body?.data?.[0]?.name === 'Green tea', `online, a signed-in read is the API's own answer (${JSON.stringify(online)})`);
+
+        api.server.close();
+        api.server.closeAllConnections();
+        // Past the five seconds Chromium keeps a preflight's answer, so the
+        // read below needs the bridge's kept one as well.
+        await wait(8000);
+        const offline = await evaluate(page, 'readProducts()');
+        check(offline?.status === 200 && /^hit; stored-at=/.test(offline.cache ?? '') && Number(offline.age) >= 5 && offline.body?.data?.[0]?.price === 450,
+            `the API gone, the same read is the kept copy, its age readable (${JSON.stringify(offline)})`);
+        check(/OPTIONS +\/api\/products → 204 \([^)]*from the cache/.test(said), 'the preflight before it was answered from the cache too');
+        const status = await (await fetch(`http://127.0.0.1:${bridgePort}/bridge/status`)).json();
+        check(status.bridge.mode === 'read-cache' && status.reachability.state === 'offline' && status.requests.servedFromCache >= 1,
+            `the bridge's status says offline and served from its cache (${status.reachability.state}, ${status.requests.servedFromCache})`);
+        check(fs.existsSync(path.join(tillDir, 'bridge', 'response-cache.sqlite')), "the cache lives in the app's own profile folder");
+    } finally {
+        shell.kill();
+        till.server.close();
+        api.server.close();
+        await wait(1500);
+        fs.rmSync(tillDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    }
+    if (failures) console.log(`\nTill shell output:\n${said}`);
 }
 
 if (failures) {

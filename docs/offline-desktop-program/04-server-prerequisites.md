@@ -22,6 +22,19 @@
 
 ## 1. Bounded timeout in the axios seam
 
+> **Done 2026-10-29, consumer `fca06ae4`** (D-2026-10-29-07). Most of it was
+> already on consumer dev, so the count below is history: every helper in
+> `lib/api.js` is bounded, `refreshAccessToken` included (60 s,
+> `NEXT_PUBLIC_API_TIMEOUT_MS`; 300 s for uploads,
+> `NEXT_PUBLIC_API_UPLOAD_TIMEOUT_MS`), `getAll` per page, a descriptor's
+> `timeoutMs` overriding the bound. `fca06ae4` added AuthContext's
+> `/me/permissions`, `/users/me` and `/auth/refresh`, and `fetchApiBytes` and
+> `sendApiBytes` at the upload bound. One change from the list: `isNetworkError`
+> is true only when no HTTP response came back (timeout, DNS, refused, reset);
+> every status, 5xx included, is an answer. The bridge decides the same way
+> (`packages/sync` lib/reachability.js). The storefront's four raw axios files
+> stay unbounded; they are not in the desktop set.
+
 **Measured: zero axios calls in `packages/api-provider` set a `timeout`.** Every
 request in the repo's main HTTP path is unbounded.
 

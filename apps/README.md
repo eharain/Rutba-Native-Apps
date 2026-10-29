@@ -79,17 +79,29 @@ npx electron . --app=pos --local
 set RUTBA_APP_URL=http://localhost:4005&& npx electron . --app=crm
 ```
 
-Local mode starts the web app's dev server, with `NEXT_PUBLIC_API_URL` pointed
-at the shell's bridge, unless something already listens on its port. The
-consumer API (`api/core` on :4020) must be up:
-`consumer\devkit\dev-start-core.bat`. Electron is installed once at the repo
-root by [`..\native-build.bat`](../native-build.bat).
+Local mode starts the web app's dev server unless something already listens
+on its port. That server reads the bridge's origin at runtime
+(`RUTBA_API_ORIGIN`), and the shell's preload hands the same origin to the
+page (`globalThis.__RUTBA_API_ORIGIN__`), which consumer's API resolver
+prefers to the address baked into the build (consumer `ca95a78d`). Both are an
+origin, `http://127.0.0.1:4030`; the resolver adds `/api`. Images follow it,
+so `run.bat` also sets `RUTBA_IMAGES_UNOPTIMIZED=1`. The consumer API
+(`api/core` on :4020) must be up: `consumer\devkit\dev-start-core.bat`.
+Electron is installed once at the repo root by
+[`..\native-build.bat`](../native-build.bat).
 
 Only apps with a `local` entry in their profile have a local mode: `pos`,
 `mail` and `studio`. Those are the three whose shells had one, with bridge ports
 4030-4032, this repo's own band (outside every app port in consumer's manifest,
 because a bridge is never a deployed service). D-2026-10-29-05 builds the offline
 till out for POS.
+
+The bridge keeps each read it passes in the app's profile folder
+(`bridge\response-cache.sqlite`) and answers from it while the API cannot be
+reached, each answer marked with its age
+([packages/sync](../packages/sync/README.md#reads-while-offline)). Writes
+still fail while offline; the outbox is the next phase. `RUTBA_BRIDGE_CACHE_FILE=`
+(empty) runs the bridge without it.
 
 ## Film and check runs
 
@@ -113,8 +125,10 @@ rather than guess.
 
 `npm run check:window` in `rutba-desktop` is a real run in this mode against
 stand-ins on 127.0.0.1, driven over the debugging port. It checks the sign-in
-hand-back, the host lock, the AI tools and the film size (26 checks on
-2026-10-29). Run it under the machine-wide Electron lock
+hand-back, the host lock, the AI tools and the film size, then runs the POS
+shell in local mode: the page is handed the bridge's origin, and with the API
+stand-in stopped a signed-in read, and the CORS preflight before it, are
+answered from the bridge's cache with their age (33 checks on 2026-10-29). Run it under the machine-wide Electron lock
 (`private/office-release-tools/withlock.sh`).
 
 ## AI tools (MCP)

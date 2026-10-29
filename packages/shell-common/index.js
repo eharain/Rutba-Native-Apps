@@ -47,6 +47,12 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
         : resolveOrigins(profile, env);
     const hidden = isHiddenPlacement(env);
     const film = Boolean(forcedSize(env.RUTBA_WINDOW_SIZE));
+    // Local mode: the bridge's origin, which the app's API resolver prefers
+    // to the address baked into its build (consumer api-url-resolver.js,
+    // RUNTIME_API_ORIGIN_GLOBAL; 02-desktop-shell.md option B). An origin
+    // only: the resolver adds the configured `/api` after it.
+    const bridgePort = local ? Number(env.RUTBA_BRIDGE_PORT ?? profile.local.bridgePort) : null;
+    const apiOrigin = local ? `http://127.0.0.1:${bridgePort}` : null;
 
     // Before ready: the profile folder and the taskbar identity. A film or a
     // check run names its own folder (--user-data-dir), so it never touches
@@ -97,7 +103,13 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
                 nodeIntegration: false,
                 sandbox: true,
                 backgroundThrottling: !hidden,
-                additionalArguments: [`--rutba-app=${profile.key}`, `--rutba-window=${kind}`, `--rutba-mode=${local ? 'local' : 'online'}`],
+                additionalArguments: [
+                    `--rutba-app=${profile.key}`,
+                    `--rutba-window=${kind}`,
+                    `--rutba-mode=${local ? 'local' : 'online'}`,
+                    // The app window only: the sign-in window shows another host.
+                    ...(apiOrigin && kind === 'app' ? [`--rutba-api-origin=${apiOrigin}`] : []),
+                ],
             },
         });
         // A window off every screen is shown at once rather than at its first
@@ -202,7 +214,10 @@ export function startShell(profile, { argv = process.argv, env = process.env } =
             env: {
                 ...process.env,
                 RUTBA_BRIDGE_UPSTREAM: env.RUTBA_BRIDGE_UPSTREAM ?? profile.local.upstream,
-                RUTBA_BRIDGE_PORT: String(env.RUTBA_BRIDGE_PORT ?? profile.local.bridgePort),
+                RUTBA_BRIDGE_PORT: String(bridgePort),
+                // The response cache lives in this app's own profile folder
+                // (packages/sync lib/cache.js); an empty value turns it off.
+                RUTBA_BRIDGE_CACHE_FILE: env.RUTBA_BRIDGE_CACHE_FILE ?? path.join(app.getPath('userData'), 'bridge', 'response-cache.sqlite'),
                 // A single till never opens a port to the shop network
                 // (offline-pos-options.md section 10.3). LAN exposure is phase
                 // 4's decision, and needs this overridden deliberately.
